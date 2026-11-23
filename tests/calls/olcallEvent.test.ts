@@ -57,11 +57,12 @@ test("service fires call:start, call:accept, call:decline once each, in order", 
     const one = await s.start("a", "b", false, "ca"); assert.ok(one.ok); if (!one.ok) return;
     await s.accept(one.call.id, "b", "cb");
     await s.accept(one.call.id, "b", "cb"); // same-device re-accept: no second event
-    s.hangup(one.call.id, "a");
-    const two = await s.start("a", "b", false, "ca2"); assert.ok(two.ok); if (!two.ok) return;
-    s.decline(two.call.id, "b");
-    s.decline(two.call.id, "b"); // already ended: no second event
-    assert.deepEqual(seen, [`call:start|${one.call.id}`, `call:accept|${one.call.id}`, `call:hangup|${one.call.id}`, `call:start|${two.call.id}`, `call:decline|${two.call.id}`]);
+    s.hangup(one.call.id, "a"); // media leaves over its raw socket; the durable room is not ended
+    const two = await s.start("c", "d", false, "cc"); assert.ok(two.ok); if (!two.ok) return;
+    s.decline(two.call.id, "d");
+    s.decline(two.call.id, "d"); // already ended: no second event
+    assert.deepEqual(seen, [`call:link|${one.call.id}`, `call:link|${one.call.id}`, `call:start|${one.call.id}`, `call:accept|${one.call.id}`,
+      `call:link|${two.call.id}`, `call:link|${two.call.id}`, `call:start|${two.call.id}`, `call:decline|${two.call.id}`]);
   } finally { s.dispose?.(); }
 });
 
@@ -72,7 +73,7 @@ test("strict ring gate: the callee rings (socket + push) only after the call ser
   const s = svc(hook, { push, emits });
   try {
     const st = await s.start("a", "b", false, "ca"); assert.ok(st.ok);
-    assert.deepEqual(order.slice(0, 2), ["call:start", "push:b"]);
+    assert.deepEqual(order, ["call:link", "call:link", "call:start", "push:b"]);
     assert.ok(emits.includes("b:call:incoming"));
   } finally { s.dispose?.(); }
 });
@@ -84,17 +85,17 @@ for (const [name, hook] of [
   ["throwing hook", () => { throw new Error("call server down"); }],
   ["rejected promise", () => Promise.reject(new Error("down"))],
 ] as [string, Hook][]) {
-  test(`strict ring gate: ${name} -> no ring anywhere, call ends Failed`, async () => {
+  test(`strict ring gate: ${name} -> no ring anywhere; durable room remains reusable`, async () => {
     const pushed: string[] = []; const emits: string[] = []; const seen: string[] = [];
     const push = { incoming: (u: string) => pushed.push(u), repush: (u: string) => pushed.push(u), cancel: () => {} };
     const s = svc((e, id) => { seen.push(e); return e === "call:start" ? hook(e, id) : Promise.resolve({ status: 200, legs: {} }); }, { push, emits });
     try {
       const st = await s.start("a", "b", false, "ca");
       assert.equal(st.ok, false);
-      if (!st.ok) { assert.equal(st.reason, "call_server_unavailable"); assert.equal(st.call?.outcome, "failed"); }
+      if (!st.ok) assert.equal(st.reason, "calling_unavailable");
       assert.deepEqual(pushed, []);
       assert.ok(!emits.includes("b:call:incoming"));
-      assert.deepEqual(seen, ["call:start", "call:end"]);
+      assert.deepEqual(seen, ["call:link", "call:link", "call:start"]);
     } finally { s.dispose?.(); }
   });
 }

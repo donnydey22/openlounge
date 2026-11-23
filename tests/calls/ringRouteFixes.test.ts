@@ -6,8 +6,10 @@ const idx = readFileSync("server/calls/index.ts", "utf8");
 const eng = readFileSync("src/lib/calls/engine.ts", "utf8");
 
 test("ring retry skips iOS when the VoIP/CallKit push already rang", () => {
-  assert.match(idx, /if \(rang > 0\) \{\s*voipRang\.add\(call\.id\)/);
-  assert.match(idx, /repush:[\s\S]{0,300}skipIos: voipRang\.has\(call\.id\)/);
+  assert.match(idx, /if \(rang > 0\) \{\s*voipRang\.add\(ringKey\)/);
+  const repush = idx.slice(idx.indexOf("repush:"), idx.indexOf("cancel:", idx.indexOf("repush:")));
+  assert.match(repush, /skipIos: voipRang\.has\(/);
+  assert.match(repush, /call\.invitationId/, "VoIP dedupe is scoped to one invitation generation");
 });
 
 test("first ring still sends iOS alert when VoIP did not ring", () => {

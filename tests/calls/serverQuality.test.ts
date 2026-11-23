@@ -27,7 +27,7 @@ test("quality: both sides receive audio → two-way, summary logged, counter bum
       assert.ok(s.qualitySample(id, "b", { inKbps: 31, outKbps: 27, concealPct: "" }));
     }
     clock.now += 30_000;
-    s.hangup(id, "a");
+    s.hangup(id, "a"); s.hangup(id, "b"); // quality is reported when the final occupant leaves
     const q = quality();
     assert.equal(q.length, 1);
     assert.equal(q[0].verdict, "two-way");
@@ -43,10 +43,10 @@ test("quality: one side hears nothing → one-way; nobody hears → no-audio", a
   try {
     let id = await call(s);
     for (let i = 0; i < 4; i++) { s.qualitySample(id, "a", { inKbps: 25, outKbps: 0.3 }); s.qualitySample(id, "b", { inKbps: 0.4, outKbps: 26 }); }
-    clock.now += 20_000; s.hangup(id, "b");
+    clock.now += 20_000; s.hangup(id, "b"); s.hangup(id, "a");
     id = await call(s);
     for (let i = 0; i < 4; i++) { s.qualitySample(id, "a", { inKbps: 0 }); s.qualitySample(id, "b", { inKbps: 1 }); }
-    clock.now += 20_000; s.hangup(id, "a");
+    clock.now += 20_000; s.hangup(id, "a"); s.hangup(id, "b");
     assert.deepEqual(quality().map((q) => q.verdict), ["one-way", "no-audio"]);
     assert.equal(quality()[0].callee.silentInPct, 100);
     assert.deepEqual(s.stats().quality, { "two-way": 0, "one-way": 1, "no-audio": 1, "no-data": 0 });
@@ -58,9 +58,9 @@ test("quality: no reports → no-data for a real call, nothing for a <10 s call 
   const { s, quality } = svc(clock);
   try {
     let id = await call(s);
-    clock.now += 4_000; s.hangup(id, "a");
+    clock.now += 4_000; s.hangup(id, "a"); s.hangup(id, "b");
     id = await call(s);
-    clock.now += 60_000; s.hangup(id, "a");
+    clock.now += 60_000; s.hangup(id, "a"); s.hangup(id, "b");
     const st = await s.start("a", "b", false, "ca"); assert.ok(st.ok); if (!st.ok) return;
     s.hangup(st.call.id, "a");
     assert.deepEqual(quality().map((q) => q.verdict), ["no-data"]);

@@ -228,13 +228,20 @@ export interface MessageEditedEvent {
 }
 
 /** Outcome of a 1:1 call as recorded in the DM ("Outgoing call · 3:12", "Missed call", …). */
-export type CallOutcome = "completed" | "missed" | "declined" | "cancelled" | "busy" | "failed";
+export type CallOutcome = "pending" | "completed" | "missed" | "declined" | "cancelled" | "busy" | "failed";
 export interface CallMeta {
+  /** Durable room id. Every invitation and every call bubble for this pair uses this id. */
   id: string;
+  /** Inviter for this bubble/invitation, not necessarily the room's stable media caller role. */
   callerId: string;
   video: boolean;
   outcome: CallOutcome;
   durationSec: number;
+  url?: string;
+  invitationId?: string;
+  invitationStartedAt?: number;
+  invitationEndedAt?: number;
+  roomRevoked?: boolean;
 }
 
 export const DM_KINDS = ["room_invite", "dropin"] as const;
@@ -260,12 +267,22 @@ export interface CallInfo {
   answeredAt: number | null;
   endedAt: number | null;
   outcome: CallOutcome | null;
-  /** ring deadline (epoch ms); for a link call, the link's ten-minute join deadline */
+  /** Current invitation deadline. The durable room itself never expires. */
   expiresAt: number;
-  /** created as a shareable link (call:link): no ring, each person joins by tapping the link */
+  /** Durable two-person room. Media and the canonical /call/<roomId> URL always use id. */
   link?: boolean;
+  /** Temporary ringing generation; never used as a media/relay identity. */
+  invitationId?: string | null;
+  inviterId?: string;
+  inviteeId?: string;
+  invitationStartedAt?: number | null;
+  invitationOutcome?: CallOutcome | null;
+  roomRevoked?: boolean;
+  revokedAt?: number | null;
   caller: CallPeer;
   callee: CallPeer;
+  inviter?: CallPeer;
+  invitee?: CallPeer;
   /** active call: participants currently without a connection (inside the reconnect grace) */
   offline?: string[];
   /** platform the answering device reported on accept; absent = unknown (iOS mic re-acquire gate) */

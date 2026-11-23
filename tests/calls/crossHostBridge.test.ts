@@ -27,7 +27,7 @@ before(async()=>{
  C=await phoneLogin(app.wsUrl,"+15555550183",{firstName:"BridgeC",username:"bridgec"+stamp});
  B2=await phoneLogin(app.wsUrl,"+15555550182");
 });
-after(async()=>{for(const x of[A,B,C,B2])x?.client.close();runtime?.stop();await app?.close();await new Promise<void>(r=>doServer.close(()=>r()));await rm(dir,{recursive:true,force:true});for(const k of["CALLING_BRIDGE_URL","CALLING_TO_DO_KEY","CALLING_TO_PLATFORM_KEY","CALLING_BRIDGE_TEST"])delete process.env[k]});
+after(async()=>{for(const x of[A,B,C,B2])x?.client.close();runtime?.stop();await app?.close();if(doServer.listening)await new Promise<void>(r=>doServer.close(()=>r()));if(dir)await rm(dir,{recursive:true,force:true});for(const k of["CALLING_BRIDGE_URL","CALLING_TO_DO_KEY","CALLING_TO_PLATFORM_KEY","CALLING_BRIDGE_TEST"])delete process.env[k]});
 test("platform bridge mode has no local call lifecycle instance",async()=>{const {calls}=await import("../../server/calls");assert.equal(calls(),null)});
 test("public calling health probes actual authenticated DO bridge without leaking private authority metadata",async()=>{
  const r=await fetch(app.base+"/api/calling/health");assert.equal(r.status,200);assert.equal(r.headers.get("cache-control"),"no-store");assert.deepEqual(await r.json(),{ok:true,authority:"digitalocean",protocol:"ol-rc-v1"});

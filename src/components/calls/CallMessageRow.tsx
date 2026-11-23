@@ -10,6 +10,8 @@ import { fmt } from "@/lib/calls/engine";
 
 export function callLabel(meta: CallMeta, mine: boolean): { title: string; detail: string | null; missed: boolean; outgoing: boolean } {
   const d = meta.durationSec ? fmt(meta.durationSec) : null;
+  if (meta.roomRevoked) return { title: "Open Lounge call", detail: "Link revoked", missed: false, outgoing: mine };
+  if (meta.outcome === "pending") return { title: "Open Lounge call", detail: "Join", missed: false, outgoing: mine };
   if (mine) {
     switch (meta.outcome) {
       case "completed":
@@ -51,7 +53,7 @@ export function CallMessageRow({
   first: boolean;
   last: boolean;
   peer: { name: string; color: string; photoUrl?: string | null } | null;
-  onCallBack: (video: boolean) => void;
+  onCallBack: (video: boolean, url?: string) => void;
   disabled?: boolean;
 }) {
   const l = callLabel(meta, mine);
@@ -70,7 +72,7 @@ export function CallMessageRow({
           data-outcome={meta.outcome}
           className={cn("flex min-w-[200px] max-w-[280px] items-center gap-3 rounded-[18px] py-2 pr-2 pl-3.5", mine ? "bg-emerald-500 text-on-accent" : "dm-theirs bg-zinc-800 text-zinc-100")}
         >
-          <div className="min-w-0 flex-1">
+          <button type="button" disabled={disabled || meta.roomRevoked} onClick={() => onCallBack(meta.video, meta.url)} className="min-w-0 flex-1 text-left disabled:opacity-60" aria-label={meta.outcome === "pending" ? "Join Open Lounge call" : "Open Open Lounge call"}>
             <div className="truncate text-[15px] font-semibold">{l.title}</div>
             <div className={cn("flex items-center gap-1 text-[12px]", mine ? "opacity-85" : "text-zinc-400")}>
               <Arrow className={cn("h-3.5 w-3.5", l.missed ? "text-red-400" : mine ? "" : "text-emerald-400")} strokeWidth={2.5} />
@@ -78,11 +80,11 @@ export function CallMessageRow({
               {l.detail && <span>· {l.detail}</span>}
               {meta.video && <span>· video</span>}
             </div>
-          </div>
+          </button>
           <button
             type="button"
-            disabled={disabled}
-            onClick={() => onCallBack(meta.video)}
+            disabled={disabled || meta.roomRevoked}
+            onClick={() => onCallBack(meta.video, meta.url)}
             aria-label={meta.video ? "Video call back" : "Call back"}
             data-testid="call-back"
             className={cn("grid h-10 w-10 shrink-0 place-items-center rounded-full transition active:scale-90 disabled:opacity-40", mine ? "bg-white/20 hover:bg-white/30" : "bg-white/10 hover:bg-white/15")}

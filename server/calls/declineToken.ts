@@ -12,8 +12,8 @@ import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 export const DECLINE_TOKEN_GRACE_MS = Math.max(0, Number(process.env.CALL_DECLINE_TOKEN_GRACE_MS) || 15_000);
 export const DECLINE_TOKEN_HEADER = "x-call-decline-token";
 
-type Claims = { c: string; u: string; e: number; n: string };
-export type VerifyResult = { ok: true; callId: string; userId: string } | { ok: false; reason: "malformed" | "signature" | "expired" | "wrong_call" | "replayed" };
+type Claims = { c: string; u: string; e: number; n: string; i?: string };
+export type VerifyResult = { ok: true; callId: string; userId: string; invitationId?: string } | { ok: false; reason: "malformed" | "signature" | "expired" | "wrong_call" | "wrong_invitation" | "replayed" };
 
 export class DeclineTokens {
   private readonly key: Buffer;
@@ -27,8 +27,8 @@ export class DeclineTokens {
   }
 
   /** token for `userId` (the callee) to decline `callId`; valid until `ringDeadline` + grace */
-  mint(callId: string, userId: string, ringDeadline: number) {
-    const claims: Claims = { c: callId, u: userId, e: ringDeadline + DECLINE_TOKEN_GRACE_MS, n: randomBytes(12).toString("base64url") };
+  mint(callId: string, userId: string, ringDeadline: number, invitationId?: string) {
+    const claims: Claims = { c: callId, u: userId, e: ringDeadline + DECLINE_TOKEN_GRACE_MS, n: randomBytes(12).toString("base64url"), ...(invitationId ? { i: invitationId } : {}) };
     const body = Buffer.from(JSON.stringify(claims)).toString("base64url");
     return `v1.${body}.${this.sign(body)}`;
   }
@@ -52,7 +52,7 @@ export class DeclineTokens {
     if (this.now() > cl.e) return { ok: false, reason: "expired" };
     if (cl.c !== callId) return { ok: false, reason: "wrong_call" };
     if (this.used.has(cl.n)) return { ok: false, reason: "replayed" };
-    return { ok: true, callId: cl.c, userId: cl.u, nonce: cl.n, exp: cl.e };
+    return { ok: true, callId: cl.c, userId: cl.u, nonce: cl.n, exp: cl.e, ...(cl.i ? { invitationId: cl.i } : {}) };
   }
 
   /** marks the token used; false if it was already used (lost a race) */

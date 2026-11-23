@@ -13,26 +13,35 @@ export default function CallLinkPage() {
   const q = useSearchParams();
   const router = useRouter();
   const { connected, me } = useApp();
-  const [ended, setEnded] = useState(false);
+  const [failure, setFailure] = useState<string | null>(null);
+  const [peerId, setPeerId] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
   const done = useRef(false);
 
   useEffect(() => {
     if (done.current || !connected || !me || !id) return;
     done.current = true;
-    void callEngine.openFromLink(String(id), q.get("accept") === "1").then(({ peerId, ended }) => {
-      if (ended) {
-        setEnded(true);
-        setTimeout(() => router.replace(peerId ? `/messages/${peerId}` : "/messages"), 1500);
-      } else router.replace(peerId ? `/messages/${peerId}` : "/messages");
+    void callEngine.openFromLink(String(id), q.get("accept") === "1").then((r) => {
+      setPeerId(r.peerId);
+      if (r.ended) {
+        setFailure(r.error || "Call ended");
+        done.current = false;
+      } else router.replace(r.peerId ? `/messages/${r.peerId}` : "/messages");
     });
-  }, [connected, me, id, q, router]);
+  }, [connected, me, id, q, router, attempt]);
 
   return (
     <div className="flex h-full min-h-[60dvh] flex-col items-center justify-center gap-3 text-zinc-400">
-      {ended ? (
+      {failure ? (
         <>
           <PhoneOff className="h-8 w-8" />
-          <div className="text-sm">Call ended</div>
+          <div className="max-w-xs text-center text-sm">{failure}</div>
+          {!/revoked|ended|isn't available/i.test(failure) && (
+            <button type="button" className="rounded-full bg-emerald-500 px-4 py-2 text-sm font-semibold text-on-accent" onClick={() => { setFailure(null); setAttempt((n) => n + 1); }}>
+              Try again
+            </button>
+          )}
+          <button type="button" className="text-sm text-emerald-400 hover:underline" onClick={() => router.replace(peerId ? `/messages/${peerId}` : "/messages")}>Back to chat</button>
         </>
       ) : (
         <Loader2 className="h-6 w-6 animate-spin" />

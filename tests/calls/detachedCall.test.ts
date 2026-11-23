@@ -9,7 +9,7 @@ function svc(clock: { now: number }) {
   return new CallService({ emitUser: () => {}, isConnected: () => true, isForeground: () => true, peer, policy: () => ({ ok: true }), inRoom: () => false, appendCallMessage: () => {}, selectMedia: backend, now: () => clock.now });
 }
 
-test("detached: call page gone while the user stays online elsewhere → call ends after CALL_DETACHED_MS, new call possible", async () => {
+test("detached: occupancy is released after reconnect grace, then the same durable room is re-entered", async () => {
   const clock = { now: 1_700_000_000_000 };
   const s = svc(clock);
   try {
@@ -21,9 +21,12 @@ test("detached: call page gone while the user stays online elsewhere → call en
     clock.now += 30_000; s._sweep();
     assert.equal((s as any).calls.get(st.call.id).phase, "active", "still inside the grace");
     clock.now += 31_000; s._sweep();
-    assert.equal((s as any).calls.get(st.call.id).phase, "ended");
+    assert.equal((s as any).calls.get(st.call.id).phase, "calling");
+    assert.equal(s.isBusy("b"), false); assert.equal(s.isBusy("a"), true);
+    assert.deepEqual(s.room(st.call.id, "a"), { ok: true, here: ["a"] });
     const again = await s.start("a", "b", false, "ca2");
-    assert.ok(again.ok, "a stale call no longer blocks a new one");
+    assert.ok(again.ok); assert.equal(again.ok && again.call.id, st.call.id);
+    assert.equal(s.rtcCall(st.call.id)?.link, true);
   } finally { s.dispose?.(); }
 });
 

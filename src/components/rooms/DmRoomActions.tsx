@@ -28,9 +28,9 @@ export function DmRoomActions({
   disabled?: boolean;
   /** a card message was created (merged into the thread right away, before the echo) */
   onSent?: (m: DirectMessage) => void;
-  /** 1:1 only: ring this person (CallKit on iOS, Telecom on Android). Omitted where calling isn't allowed. */
-  onCall?: () => void;
-  /** 1:1 only: create a share link for a server-minted call; whoever taps it lands in Connecting, no ring. */
+  /** 1:1 only: resolve, post, and immediately open the durable pair room. */
+  onCall?: () => Promise<void> | void;
+  /** Same room flow; optional sharing happens only after the room is open. */
   onCreateLink?: () => Promise<void> | void;
 }) {
   const { request, rooms, reportError, toast } = useApp();
@@ -86,6 +86,19 @@ export function DmRoomActions({
     [request, peerId, peerName, reportError, toast],
   );
 
+  const startCall = useCallback(async () => {
+    if (!onCall) return;
+    setBusy("call");
+    try {
+      await onCall();
+      setOpen(false);
+    } catch (e) {
+      reportError(e);
+    } finally {
+      setBusy(null);
+    }
+  }, [onCall, reportError]);
+
   const createLink = useCallback(async () => {
     if (!onCreateLink) return;
     setBusy("link");
@@ -131,15 +144,12 @@ export function DmRoomActions({
           {one && onCall && (
             <button
               type="button"
-              onClick={() => {
-                setOpen(false);
-                onCall();
-              }}
+              onClick={startCall}
               disabled={!!busy}
               data-testid="dm-call-start"
               className={cn(s.press, "flex w-full items-center gap-3 rounded-2xl bg-zinc-800 px-4 py-3.5 text-left font-semibold text-zinc-100 hover:bg-zinc-700 disabled:opacity-70")}
             >
-              <AudioLines className="h-5 w-5" />
+              {busy === "call" ? <Loader2 className="h-5 w-5 animate-spin" /> : <AudioLines className="h-5 w-5" />}
               <span className="min-w-0 flex-1">
                 <span className="block">Start an Open Lounge call</span>
                 <span className="block text-xs font-normal opacity-80">Live audio + video room {firstName(peerName)} can tap to join</span>

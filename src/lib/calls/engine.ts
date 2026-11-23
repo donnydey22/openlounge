@@ -371,20 +371,21 @@ export class CallEngine {
     }
   }
 
-  /** /call/<id>[?accept=1] (push tap / native Accept): ring or join that call. Returns the other person's id. */
-  async openFromLink(callId: string, accept: boolean): Promise<{ peerId: string | null; ended: boolean }> {
+  /** /call/<id>[?accept=1]: durable links enter the live room directly; legacy rings retain their incoming UI. */
+  async openFromLink(callId: string, accept: boolean): Promise<{ peerId: string | null; ended: boolean; error?: string }> {
     if (!accept) this.linkOpening = callId;
     try {
       const g = await this.getWhenConnected(callId);
-      if (!g.ok || !g.call) return { peerId: null, ended: true };
+      if (!g.call) return { peerId: null, ended: true, error: g.error || "This call isn't available" };
       const c = g.call;
       const peerId = c.callerId === this.meId ? c.calleeId : c.callerId;
-      if (c.phase === "ended") return { peerId, ended: true };
-      // A call link (one always-alive A/V room, t6093u): no ring and no Accept. A tap opens the join screen (preview,
-      // mic / camera toggles, Join); already in this room (or a native Accept) joins at once, as before.
+      if (!g.ok) return { peerId, ended: true, error: g.error || "This call isn't available" };
+      if (c.phase === "ended") return { peerId, ended: true, error: c.roomRevoked ? "This call link was revoked" : "Call ended" };
+      // Opening the canonical URL (or a historical alias) is the Accept gesture. There is no link-level prejoin or
+      // second ringing gate: joinLink starts camera + microphone and the server authoritatively completes this ring.
       if (c.link) {
-        if (accept || (this.s.call?.id === c.id && this.s.ui !== null && this.s.ui !== "ended")) return { peerId, ended: !(await this.joinLink(c)) };
-        return { peerId, ended: !this.prejoinLink(c) };
+        const ok = await this.joinLink(c);
+        return { peerId, ended: !ok, ...(ok ? {} : { error: this.s.error || "Couldn't open the call room. Try again." }) };
       }
       if (c.calleeId === this.meId && c.phase !== "active") {
         if (this.s.call?.id !== c.id) this.onIncoming({ call: c, media: g.media ?? null });
@@ -392,7 +393,7 @@ export class CallEngine {
       } else await this.resume();
       return { peerId, ended: false };
     } catch {
-      return { peerId: null, ended: true };
+      return { peerId: null, ended: true, error: "No connection" };
     } finally {
       if (this.linkOpening === callId) this.linkOpening = null;
     }
@@ -604,15 +605,17 @@ export class CallEngine {
   // ---------- incoming ----------
   private onIncoming = (d: { call: CallInfo; media: CallMedia | null }) => {
     const call = d?.call;
-    if (!call || call.calleeId !== this.meId) return;
+    // callerId/calleeId are stable media roles; the temporary invitation determines who is being rung.
+    if (!call || (call.inviteeId ?? call.calleeId) !== this.meId) return;
     if (this.s.call?.id === call.id && this.busy) return;
     if (this.busy) return; // server already treats us as busy; never stack ring screens
     this.clearEnd();
     this.media = d.media;
     this.acceptedHere = false;
     this.metricSent = false;
-    this.set({ ...initial(), call, role: "callee", ui: "incoming", v: this.s.v + 1 });
-    void this.req("call:ack", { callId: call.id }).catch(() => {});
+    const role = call.callerId === this.meId ? "caller" : "callee";
+    this.set({ ...initial(), call, role, ui: "incoming", v: this.s.v + 1 });
+    void this.req("call:ack", { callId: call.id, invitationId: call.invitationId }).catch(() => {});
     playRingtone({ video: call.video, untilMs: ringUntil(call) });
     this.diag("ring-start", { tone: "ringtone" });
     mark("ring");
@@ -621,6 +624,11 @@ export class CallEngine {
   async accept(withVideo = false) {
     const call = this.s.call;
     if (!call || this.s.ui !== "incoming") return;
+    // A durable-room Accept is exactly a full link join. The server returns media only after relay acknowledgement.
+    if (call.link) {
+      await this.joinLink(call, { camOn: true });
+      return;
+    }
     unlockAudio();
     this.ringStop("accept");
     stopTones();
@@ -676,7 +684,7 @@ export class CallEngine {
     this.ringStop("decline");
     stopTones();
     buzz("light");
-    void this.req("call:decline", { callId: call.id, ...(message ? { message } : {}) }).catch(() => {});
+    void this.req("call:decline", { callId: call.id, invitationId: call.invitationId ?? undefined, ...(message ? { message } : {}) }).catch(() => {});
     this.teardownMedia();
     this.set({ ...initial(), v: this.s.v + 1 });
   }
@@ -835,7 +843,8 @@ export class CallEngine {
     if (!c) return;
     const peer = c.callerId === this.meId ? c.callee : c.caller;
     this.dismiss();
-    void this.start(peer, this.lastPeer?.video ?? c.video);
+    if (c.link) void this.joinLink(c);
+    else void this.start(peer, this.lastPeer?.video ?? c.video);
   }
 
   private onVideo = (d: { callId: string; from: string; on: boolean }) => {

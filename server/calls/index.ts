@@ -41,13 +41,15 @@ export function isIosNativeVideoWrapper(userAgent: unknown): boolean {
 }
 
 /** Same fields as the FCM call_incoming data message (NATIVE_SPEC.md §1). */
-export function voipPayload(call: { id: string; callerId: string; video: boolean; expiresAt: number; caller: { name: string; photoUrl: string | null } }, declineToken: string) {
+export function voipPayload(call: { id: string; callerId: string; video: boolean; expiresAt: number; caller: { name: string; photoUrl: string | null }; invitationId?: string|null; inviterId?:string; inviter?:{name:string;photoUrl:string|null} }, declineToken: string) {
+  const callerId=call.inviterId??call.callerId;const caller=call.inviter??call.caller;
   return {
     type: "call_incoming",
     callId: call.id,
-    callerId: call.callerId,
-    callerName: call.caller.name,
-    callerPhoto: call.caller.photoUrl?.startsWith("http") ? call.caller.photoUrl : "",
+    invitationId: call.invitationId ?? "",
+    callerId,
+    callerName: caller.name,
+    callerPhoto: caller.photoUrl?.startsWith("http") ? caller.photoUrl : "",
     video: call.video ? "1" : "0",
     expiresAt: String(call.expiresAt),
     url: `/call/${call.id}`,
@@ -64,7 +66,7 @@ export function wireCalls(io: WsHub, isForeground: (userId: string) => boolean) 
     provider: "olcall",
     issue: async ({ callId, userId }) => {
       const c = svc?.rtcCall(callId);
-      return c ? olcallMediaFor({ id: callId, callerId: c.callerId, calleeId: c.calleeId }, userId) : null;
+      return c ? olcallMediaFor({ id: callId, callerId: c.callerId, calleeId: c.calleeId, link: c.link }, userId) : null;
     },
     close: (callId) => { rtc?.end(callId); rc?.end(callId); },
   };
@@ -98,11 +100,12 @@ export function wireCalls(io: WsHub, isForeground: (userId: string) => boolean) 
         bg(
           (async () => {
             // one single-use, call+callee-scoped token shared by both surfaces: Decline works even with an expired session
-            const declineToken = declineTokens().mint(call.id, calleeId, call.expiresAt);
+            const declineToken = declineTokens().mint(call.id, calleeId, call.expiresAt, call.invitationId ?? undefined);
+            const ringKey=`${call.id}:${call.invitationId??"legacy"}`;
             const rang = await (voipService()?.ring(calleeId, voipPayload(call, declineToken), call.expiresAt) ?? Promise.resolve(0)).catch(() => 0);
             if (rang > 0) {
-              voipRang.add(call.id);
-              setTimeout(() => voipRang.delete(call.id), 120_000).unref?.();
+              voipRang.add(ringKey);
+              setTimeout(() => voipRang.delete(ringKey), 120_000).unref?.();
             }
             await push()?.callIncoming(calleeId, call, { skipIos: rang > 0, declineToken });
           })(),
@@ -110,13 +113,14 @@ export function wireCalls(io: WsHub, isForeground: (userId: string) => boolean) 
       // ring retry (service callRepushMs): FCM / web push / iOS alert only — never a second VoIP push
       repush: (calleeId, call) =>
         // CallKit already rang on iOS: a second iOS alert push is a duplicate ring (Oct 31, b22f5441) — Android/web only
-        bg(push()?.callIncoming(calleeId, call, { skipIos: voipRang.has(call.id), declineToken: declineTokens().mint(call.id, calleeId, call.expiresAt) })),
-      cancel: (calleeId, callId, reason) => { voipRang.delete(callId); return bg(push()?.callCancel(calleeId, callId, reason)); },
+        bg(push()?.callIncoming(calleeId, call, { skipIos: voipRang.has(`${call.id}:${call.invitationId??"legacy"}`), declineToken: declineTokens().mint(call.id, calleeId, call.expiresAt, call.invitationId??undefined) })),
+      cancel: (calleeId, callId, reason, invitationId) => { voipRang.delete(`${callId}:${invitationId??"legacy"}`); return bg(push()?.callCancel(calleeId, callId, reason, invitationId)); },
     },
     log: (msg, extra) => { log.info(`[calls] ${msg}`, extra); try { recordServerEvent(msg, extra); } catch { /* call log only */ } },
-    olcallEvent: (event, callId) => olcallEvents(event, callId),
+    olcallEvent: (event, callId, meta) => olcallEvents(event, callId, meta),
     publicOrigin: (process.env.PUBLIC_ORIGIN || "https://openlounge.app").replace(/\/+$/, ""),
-    linkStore: { save: (l) => store.saveCallLink(l), load: (id) => store.loadCallLinks(id) },
+    linkStore: { save: (l) => store.saveCallLink(l), load: (id) => store.loadCallLinks(id),
+      resolve: (a,b,at) => store.resolveCallLink(a,b,at), revoke: (id,owner,at) => store.revokeCallLink(id,owner,at) },
   });
   const cur = svc;
   void svc.restoreLinks(); // links made before this boot stay joinable (Donny t6082u)
@@ -155,13 +159,13 @@ export function attachCallHandlers(socket: Conn, authed: (ack: AckFn | undefined
   // p2p calling removed (olcall is the only media path): its signaling / key / ICE-config events are refused.
   for (const ev of ["rtc:signal", "rc:msg", "rc:keys:publish", "rc:keys:fetch", "rtc:iceConfig"])
     socket.on(ev, (_d: unknown, ack: AckFn = noop) => authed(ack, () => ack({ ok: false, error: "p2p calling was removed; calls use olcall", reason: "p2p_removed" })));
-  socket.on("call:ack", ({ callId }: { callId: string }, ack: AckFn = noop) => authed(ack, (uid) => ack(s().ack(callId, uid))));
+  socket.on("call:ack", ({ callId, invitationId }: { callId: string; invitationId?: string }, ack: AckFn = noop) => authed(ack, (uid) => ack(s().ack(callId, uid, invitationId))));
   socket.on("call:accept", ({ callId, platform }: { callId: string; platform?: unknown }, ack: AckFn = noop) =>
     authed(ack, (uid) => void ((callUser = uid), s().accept(callId, uid, socket.id, platform)).then(ack, () => ack({ ok: false, error: "Couldn't answer" }))),
   );
-  socket.on("call:decline", ({ callId, message }: { callId: string; message?: string }, ack: AckFn = noop) =>
+  socket.on("call:decline", ({ callId, invitationId, message }: { callId: string; invitationId?:string; message?: string }, ack: AckFn = noop) =>
     authed(ack, (uid) => {
-      const r = s().decline(callId, uid);
+      const r = s().decline(callId, uid, invitationId);
       // quick reply from the ring screen ("Can't talk now…") goes into the chat as a normal message
       if (r.ok && typeof message === "string" && message.trim() && "call" in r && r.call) store.sendDm(uid, r.call.callerId, message.trim().slice(0, 500));
       ack(r);
@@ -206,6 +210,9 @@ export function attachCallHandlers(socket: Conn, authed: (ack: AckFn | undefined
   );
   socket.on("call:join", ({ callId, platform }: { callId: string; platform?: unknown }, ack: AckFn = noop) =>
     authed(ack, (uid) => void ((callUser = uid), s().joinLink(callId, uid, socket.id, platform)).then(ack, () => ack({ ok: false, error: "Couldn't join the call" }))),
+  );
+  socket.on("call:revoke", ({ callId }: { callId: string }, ack: AckFn = noop) =>
+    authed(ack, (uid) => void s().revoke(callId,uid).then(ack,()=>ack({ok:false,error:"Couldn't revoke the call link"}))),
   );
   // Link join screen (Donny t6067u): who is in the link's live room. Read-only.
   socket.on("call:room", ({ callId }: { callId: string }, ack: AckFn = noop) => authed(ack, (uid) => ack(s().room(callId, uid))));

@@ -194,13 +194,27 @@ export interface LoadResult {
 }
 
 export type AudioAdmissionLease = {userId:string;owner:string;until:number};
+export interface CallLinkRecord {
+  id: string;
+  callerId: string;
+  calleeId: string;
+  createdAt: number;
+  ownerId: string;
+  pairKey: string;
+  canonicalId?: string | null;
+  requestedId?: string;
+  revokedAt?: number | null;
+  revokedBy?: string | null;
+}
 export interface Persistence {
   kind: "postgres" | "json";
   loadAudioLeases?():Promise<AudioAdmissionLease[]>;
   writeAudioLeases?(owner:string,users:string[],until:number):Promise<boolean>;
-  /** durable call links (Donny t6082u, migration 036) */
-  saveCallLink?(l:{id:string;callerId:string;calleeId:string;createdAt:number}):Promise<void>;
-  loadCallLinks?(id?:string):Promise<{id:string;callerId:string;calleeId:string;createdAt:number}[]>;
+  /** Canonical pair-room authority (migrations 036 + 037), not a second room database. */
+  saveCallLink?(l:CallLinkRecord):Promise<void>;
+  resolveCallLink?(creatorId:string,peerId:string,createdAt:number):Promise<CallLinkRecord>;
+  revokeCallLink?(id:string,ownerId:string,revokedAt:number):Promise<CallLinkRecord | null>;
+  loadCallLinks?(id?:string):Promise<CallLinkRecord[]>;
   /** human-readable location for logs (password redacted) */
   where: string;
   load(): Promise<LoadResult>;

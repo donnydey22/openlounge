@@ -175,24 +175,25 @@ export class Notifier {
   // ---------- 1:1 calls ----------
   /** Ringing while the app is closed/backgrounded: data message (wrappers build a full-screen call UI from it; see
    *  /workspace/calls/NATIVE_SPEC.md) + a visible "Incoming call" alert on iOS / web. Same tag as the missed call so it's replaced. */
-  async callIncoming(calleeId: string, call: { id: string; callerId: string; video: boolean; expiresAt: number; caller: { name: string; photoUrl: string | null } }, opts: { skipIos?: boolean; declineToken?: string } = {}) {
+  async callIncoming(calleeId: string, call: { id: string; callerId: string; video: boolean; expiresAt: number; caller: { name: string; photoUrl: string | null }; invitationId?:string|null; inviterId?:string; inviter?:{name:string;photoUrl:string|null} }, opts: { skipIos?: boolean; declineToken?: string } = {}) {
     // skipIos: the iPhone already rings through CallKit (VoIP push, server/calls/voip.ts) → no duplicate "Incoming call" alert
+    const callerId=call.inviterId??call.callerId;const caller=call.inviter??call.caller;
     return this.deliver(calleeId, "dm", {
       type: "call_incoming",
-      title: call.caller.name,
+      title: caller.name,
       body: call.video ? "📹 Incoming video call" : "📞 Incoming audio call",
       channel: "messages",
       tag: `call:${call.id}`,
       url: `/call/${call.id}`,
-      data: { callId: call.id, callerId: call.callerId, callerName: call.caller.name, callerPhoto: call.caller.photoUrl?.startsWith("http") ? call.caller.photoUrl : "", video: call.video ? "1" : "0", expiresAt: String(call.expiresAt), peerId: call.callerId, ...(opts.declineToken ? { declineToken: opts.declineToken } : {}) },
+      data: { callId: call.id, invitationId: call.invitationId??"", callerId, callerName: caller.name, callerPhoto: caller.photoUrl?.startsWith("http") ? caller.photoUrl : "", video: call.video ? "1" : "0", expiresAt: String(call.expiresAt), peerId: callerId, ...(opts.declineToken ? { declineToken: opts.declineToken } : {}) },
     }, opts.skipIos ? { skipPlatforms: ["ios"] } : {});
   }
 
   /** stop the native ring UI (caller hung up / answered elsewhere / timeout) */
-  async callCancel(calleeId: string, callId: string, reason: string) {
+  async callCancel(calleeId: string, callId: string, reason: string, invitationId?: string) {
     const tokens = await this.d.repo.tokensFor(calleeId);
     if (!tokens.length) return;
-    const res = await this.d.sender.send(tokens, { type: "call_cancel", title: "", body: "", channel: "messages", tag: `call:${callId}`, url: "", clear: true, data: { callId, reason } });
+    const res = await this.d.sender.send(tokens, { type: "call_cancel", title: "", body: "", channel: "messages", tag: `call:${callId}`, url: "", clear: true, data: { callId, invitationId: invitationId??"", reason } });
     for (const t of res.invalidTokens) await this.d.repo.removeToken(t);
   }
 

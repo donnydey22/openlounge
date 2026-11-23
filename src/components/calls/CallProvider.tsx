@@ -161,7 +161,7 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
       if (s.ui === "incoming" && s.call) {
         const info = {
           callId: s.call.id,
-          name: s.call.caller?.name || "Incoming call",
+          name: s.call.inviter?.name || s.call.caller?.name || "Incoming call",
           video: !!s.call.video,
           expiresAt: s.call.expiresAt || Date.now() + 45_000,
         };
@@ -174,8 +174,8 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
           postNativeCall({
             type: "call:incoming",
             callId: s.call.id,
-            name: s.call.caller?.name || "",
-            photo: s.call.caller?.photoUrl || "",
+            name: s.call.inviter?.name || s.call.caller?.name || "",
+            photo: s.call.inviter?.photoUrl || s.call.caller?.photoUrl || "",
             video: !!s.call.video,
             expiresAt: s.call.expiresAt || Date.now() + 45_000,
             ...(s.call.callerPlatform ? { callerPlatform: s.call.callerPlatform } : {}),
@@ -195,7 +195,7 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
       window.removeEventListener(NATIVE_VISIBILITY_EVENT, sync);
       window.removeEventListener(NATIVE_LOCK_EVENT, sync);
     };
-  }, [s.ui, s.call?.id, s.call?.expiresAt, s.call?.video, s.call?.caller?.name, s.call?.caller?.photoUrl]);
+  }, [s.ui, s.call?.id, s.call?.expiresAt, s.call?.video, s.call?.caller?.name, s.call?.caller?.photoUrl, s.call?.inviter?.name, s.call?.inviter?.photoUrl]);
 
   return (
     <>

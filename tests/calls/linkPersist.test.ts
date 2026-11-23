@@ -6,11 +6,14 @@ import type { CallMediaBackend } from "../../server/calls/mediaBackend";
 
 const backend = (): CallMediaBackend => ({ provider: "olcall" as never, issue: async ({ callId, userId }) => ({ provider: "olcall" as never, url: "wss://x/v1/call", token: `${callId}-${userId}` }), close: () => {} });
 function svc(db: Map<string, CallLinkRow>, events: string[] = []) {
-  const idle = (id: string) => ({ status: 200, legs: { caller: { callId: id, leg: "caller", state: "idle", seq: 0 }, callee: { callId: id, leg: "callee", state: "idle", seq: 0 } } });
+  const reply = (e: string, id: string) => {
+    const state = e === "call:start" ? "ringing" : e === "call:accept" ? "answering" : "idle";
+    return { status: 200, legs: { caller: { callId: id, leg: "caller", state, seq: 0 }, callee: { callId: id, leg: "callee", state, seq: 0 } } };
+  };
   return new CallService({
     emitUser: () => {}, isConnected: () => true, isForeground: () => true, peer: (id: string) => ({ id, name: id, color: "#000", photoUrl: null }),
     policy: () => ({ ok: true }), inRoom: () => false, appendCallMessage: () => {}, selectMedia: backend,
-    olcallEvent: ((e: string, id: string) => { events.push(e); return Promise.resolve(idle(id)); }) as never,
+    olcallEvent: ((e: string, id: string) => { events.push(e); return Promise.resolve(reply(e, id)); }) as never,
     linkStore: { save: (l) => { db.set(l.id, l); }, load: async (id?: string) => (id ? [...db.values()].filter((l) => l.id === id) : [...db.values()]) },
   });
 }
@@ -41,7 +44,7 @@ test("a link made by a sibling instance (deploy overlap) loads on first tap", as
   const db = new Map<string, CallLinkRow>();
   const b = svc(db);
   try {
-    db.set("sib-1", { id: "sib-1", callerId: "u1", calleeId: "u2", createdAt: 1 });
+    db.set("sib-1", { id: "sib-1", callerId: "u1", calleeId: "u2", createdAt: 1, ownerId: "u1", pairKey: "u1:u2", canonicalId: null });
     const j = await b.joinLink("sib-1", "u1", "c1"); assert.ok(j.ok);
     assert.equal((await b.joinLink("nope", "u1", "c1")).ok, false);
   } finally { b.dispose(); }

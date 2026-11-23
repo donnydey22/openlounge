@@ -56,7 +56,7 @@ test("no push for: the caller backgrounding, an active call, a call already push
     fg.set("b", false); s.visibilityChanged("b");
     await wait(CALL_BG_RING_PUSH_MS + 200);
     assert.deepEqual(pushes, []);
-    s.hangup(st.call.id, "a");
+    s.hangup(st.call.id, "a"); s.hangup(st.call.id, "b"); // both leave before a new invitation generation
     // callee already backgrounded at ring time → pushed at start; hiding again adds nothing
     fg.set("b", false); fg.set("a", true);
     const st2 = await s.start("a", "b", false, "ca2");

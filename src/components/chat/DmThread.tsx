@@ -40,7 +40,6 @@ import { roomIdsInText } from "@/lib/roomLinks";
 import { RoomCardRow, RoomLinkCards } from "../rooms/RoomJoinCard";
 import { DmRoomActions } from "../rooms/DmRoomActions";
 import { CallMessageRow } from "../calls/CallMessageRow";
-import { startCall } from "../calls/CallProvider";
 import { callEngine } from "@/lib/calls/engine";
 import type { CallInfo } from "@/lib/types";
 import { DropInBanner } from "../rooms/DropInBanner";
@@ -1462,46 +1461,51 @@ export function DmThread({
     for (let i = (messages?.length ?? 0) - 1; i >= 0; i--) if (messages![i].kind === "dropin" && messages![i].roomId) return messages![i].roomId!;
     return null;
   }, [messages]);
-  // 1:1 calls: header buttons, call-back taps, and the "Call back" deep link from a missed-call push (?call=audio|video)
+  // All three creation entry points share ONE in-flight operation. The server atomically resolves the durable pair
+  // room and posts/updates its canonical call bubble before this client enters with camera + microphone on.
   const canCall = !!peer && !isGroup && !peer.isBot && !peer.deleted && !iBlocked && !hiddenPeer;
-  const callPeer = useCallback(
-    (video: boolean) => {
-      if (!peer) return;
-      void startCall({ id: peer.id, name: peer.name, color: peer.color, photoUrl: peer.photoUrl ?? null, username: peer.username }, video);
-    },
-    [peer],
-  );
-  // "Create Open Lounge Audio link": the server mints the call (call ID, link-scoped join tokens, TURN-only list in the
-  // joined frame) and returns openlounge.app/call/<id>. Nobody rings: each person, the creator included, joins by
-  // tapping it, straight to Connecting. tgcalls generates ufrag/pwd/cert on each device. Links never expire (t6066u).
+  const roomFlow = useRef<Promise<boolean> | null>(null);
+  const resolvedRoomUrl = useRef<string | null>(null);
+  const [callBusy, setCallBusy] = useState(false);
+  const openPairRoom = useCallback((): Promise<boolean> => {
+    if (roomFlow.current) return roomFlow.current;
+    if (!peer) return Promise.resolve(false);
+    setCallBusy(true);
+    const flow = (async () => {
+      try {
+        const r = await request<{ url: string; call?: CallInfo }>("call:link", { peerId: peer.id });
+        if (!r.call?.link) throw new Error("Couldn't resolve the call room");
+        resolvedRoomUrl.current = r.url;
+        // Await the authoritative join (including relay registration/Accept), not merely the optimistic UI transition.
+        return await callEngine.joinCreatedLink(r.call);
+      } catch {
+        toast("Couldn't open the call room. Try again.");
+        return false;
+      } finally {
+        roomFlow.current = null;
+        setCallBusy(false);
+      }
+    })();
+    roomFlow.current = flow;
+    return flow;
+  }, [peer, request, toast]);
+  const callPeer = useCallback((_video: boolean) => { void openPairRoom(); }, [openPairRoom]);
+  const startLinkCall = useCallback(async () => { await openPairRoom(); }, [openPairRoom]);
   const createCallLink = useCallback(async () => {
-    if (!peer) return;
-    const r = await request<{ url: string; call?: CallInfo }>("call:link", { peerId: peer.id });
-    // Press-to-Connecting (Donny t6078u): producing the link puts its creator straight into the live room through the
-    // same join path as tapping the link (joined frame + ICE start now, not on a later tap). Nobody rings.
-    if (r.call?.link) void callEngine.joinCreatedLink(r.call);
-    if (typeof navigator !== "undefined" && navigator.share) {
-      await navigator.share({ url: r.url }).catch(() => undefined);
-    } else {
-      await navigator.clipboard.writeText(r.url);
-      toast("Link copied");
-    }
-  }, [peer, request, toast]);
-  // Tray "Start an Open Lounge Audio call" (Donny t6081u item 2): a pure Google Meet-style link, never a ring. Same
-  // server path as "Create Open Lounge Audio link" (call:link: always alive, no ring, no 30 s ring timeout); the starter
-  // goes straight into the join screen and the link is posted into this chat so the other person taps it to join.
-  const startLinkCall = useCallback(async () => {
-    if (!peer) return;
-    try {
-      const r = await request<{ url: string; call?: CallInfo }>("call:link", { peerId: peer.id });
-      if (r.call?.link) void callEngine.joinCreatedLink(r.call);
-      const clientId = newClientId();
-      const res = await request<{ message: DirectMessage }>("dm:send", { to: peer.id, text: `Join my Open Lounge call: ${r.url}`, clientId });
-      if (res?.message) setMessages((list) => mergeMessages(list ?? [], [{ ...res.message, clientId }]));
-    } catch {
-      toast("Couldn't start the call");
-    }
-  }, [peer, request, toast]);
+    const opened = await openPairRoom();
+    if (!opened) return;
+    // Sharing is secondary and happens only after resolve + server bubble + successful room entry. No share detour
+    // stands between the other entry points and the live room.
+    const url = resolvedRoomUrl.current;
+    if (!url) return;
+    if (navigator.share) await navigator.share({ url }).catch(() => undefined);
+    else { await navigator.clipboard.writeText(url); toast("Link copied"); }
+  }, [openPairRoom, toast]);
+  const openCallBubble = useCallback((video: boolean, url?: string) => {
+    if (!url) return callPeer(video);
+    const id = url.split("/").filter(Boolean).pop();
+    if (id) void callEngine.openFromLink(id, false);
+  }, [callPeer]);
   const autoCalled = useRef(false);
   useEffect(() => {
     if (!canCall || autoCalled.current || typeof window === "undefined" || !connected) return;
@@ -1620,8 +1624,8 @@ export function DmThread({
         {canCall && (
           <>
             {/* One ringing door (t6093u): the video button. The separate audio call button is gone. */}
-            <button onClick={() => callPeer(true)} disabled={offline} className="rounded-full p-2 text-zinc-300 hover:bg-white/5 hover:text-zinc-100 disabled:opacity-40" aria-label={`Video call ${peer.name}`} data-testid="dm-video-call">
-              <Video className="h-5 w-5" />
+            <button onClick={() => callPeer(true)} disabled={offline || callBusy} className="rounded-full p-2 text-zinc-300 hover:bg-white/5 hover:text-zinc-100 disabled:opacity-40" aria-label={`Video call ${peer.name}`} data-testid="dm-video-call">
+              {callBusy ? <Loader2 className="h-5 w-5 animate-spin" /> : <Video className="h-5 w-5" />}
             </button>
           </>
         )}
@@ -1775,7 +1779,7 @@ export function DmThread({
                   last={last}
                   peer={peer}
                   disabled={!canCall || offline}
-                  onCallBack={callPeer}
+                  onCallBack={openCallBubble}
                 />
               ) : m.kind && m.kind !== "call" && m.roomId ? (
                 <RoomCardRow
@@ -1898,7 +1902,7 @@ export function DmThread({
           )}
         </div>
         <div className="flex items-end gap-2" data-composer-row>
-        {peer && !peer.isBot && <DmRoomActions peerId={peerId} peerName={peer.name} disabled={messages === null || offline} onSent={onCardSent} onCall={canCall ? () => void startLinkCall() : undefined} onCreateLink={canCall ? createCallLink : undefined} />}
+        {peer && !peer.isBot && <DmRoomActions peerId={peerId} peerName={peer.name} disabled={messages === null || offline} onSent={onCardSent} onCall={canCall ? startLinkCall : undefined} onCreateLink={canCall ? createCallLink : undefined} />}
         {canAttach && <MediaAttach ctx={mediaCtx} disabled={messages === null} pasted={pastedFiles} onPastedConsumed={clearPasted} />}
         <div className="min-w-0 flex-1">
         <ChatComposer

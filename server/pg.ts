@@ -9,12 +9,12 @@ import fs from "node:fs";
 import path from "node:path";
 import pg from "pg";
 import { conversationId } from "./conversation";
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { log, metrics } from "./log";
 import type { ReportRecord } from "./moderation";
 import type { CallMeta, MessageKind, ReplyReference } from "../src/lib/types";
 import type { DmReaction } from "../src/lib/types";
-import { errText, type IdentityProvider, type LoadResult, type OneTimeBackend, type EmailOtpBackend, type EmailOtpRow, type PersistedDb, type Persistence, type SessionRecord, type UserRecord } from "./persistence";
+import { errText, type IdentityProvider, type LoadResult, type OneTimeBackend, type EmailOtpBackend, type EmailOtpRow, type PersistedDb, type Persistence, type SessionRecord, type UserRecord, type CallLinkRecord } from "./persistence";
 
 type SessionRow = {
   token_hash: string;
@@ -642,15 +642,45 @@ export class PgPersistence implements Persistence {
     },
   };
 
-  /** Durable call links (Donny t6082u): who a link is for and when it was made. Idempotent upsert. */
-  async saveCallLink(l:{id:string;callerId:string;calleeId:string;createdAt:number}) {
-    await this.pool.query("INSERT INTO call_links(id,caller_id,callee_id,created_at) VALUES($1,$2,$3,$4) ON CONFLICT(id) DO NOTHING",[l.id,l.callerId,l.calleeId,l.createdAt]);
+  /** Canonical durable pair rooms. User-row locks serialize first creation across Railway instances. */
+  private static callLink(x: any, requestedId?: string): CallLinkRecord {
+    return { id:x.id, callerId:x.caller_id, calleeId:x.callee_id, createdAt:Number(x.created_at), ownerId:x.owner_id,
+      pairKey:x.pair_key, canonicalId:x.canonical_id ?? null, revokedAt:x.revoked_at === null || x.revoked_at === undefined ? null : Number(x.revoked_at),
+      revokedBy:x.revoked_by ?? null, ...(requestedId && requestedId !== x.id ? { requestedId } : {}) };
   }
-  async loadCallLinks(id?:string) {
+  async saveCallLink(l:CallLinkRecord) {
+    await this.pool.query(`INSERT INTO call_links(id,caller_id,callee_id,created_at,pair_key,canonical_id,owner_id,revoked_at,revoked_by)
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT(id) DO NOTHING`,
+      [l.id,l.callerId,l.calleeId,l.createdAt,l.pairKey,l.canonicalId??null,l.ownerId,l.revokedAt??null,l.revokedBy??null]);
+  }
+  async resolveCallLink(creatorId:string,peerId:string,createdAt:number):Promise<CallLinkRecord> {
+    const client=await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      // Deterministic locking also excludes a concurrent first Start / Create Link on another instance.
+      await client.query("SELECT id FROM users WHERE id=ANY($1::text[]) ORDER BY id FOR UPDATE",[[creatorId,peerId]]);
+      const pairKey=[creatorId,peerId].sort().join(":");
+      const found=await client.query("SELECT * FROM call_links WHERE pair_key=$1 AND canonical_id IS NULL AND revoked_at IS NULL LIMIT 1",[pairKey]);
+      if(found.rows[0]){await client.query("COMMIT");return PgPersistence.callLink(found.rows[0]);}
+      const id=randomUUID();
+      const inserted=await client.query(`INSERT INTO call_links(id,caller_id,callee_id,created_at,pair_key,canonical_id,owner_id)
+        VALUES($1,$2,$3,$4,$5,NULL,$1) RETURNING *`,[id,creatorId,peerId,createdAt,pairKey]);
+      await client.query("COMMIT");
+      return PgPersistence.callLink(inserted.rows[0]);
+    } catch(e){await client.query("ROLLBACK").catch(()=>{});throw e} finally{client.release()}
+  }
+  async revokeCallLink(id:string,ownerId:string,revokedAt:number):Promise<CallLinkRecord|null> {
+    const r=await this.pool.query(`UPDATE call_links SET revoked_at=$3,revoked_by=$2
+      WHERE id=(SELECT COALESCE(canonical_id,id) FROM call_links WHERE id=$1)
+        AND owner_id=$2 AND revoked_at IS NULL RETURNING *`,[id,ownerId,revokedAt]);
+    return r.rows[0]?PgPersistence.callLink(r.rows[0],id):null;
+  }
+  async loadCallLinks(id?:string):Promise<CallLinkRecord[]> {
     const r=id
-      ?await this.pool.query<{id:string;caller_id:string;callee_id:string;created_at:string}>("SELECT id,caller_id,callee_id,created_at FROM call_links WHERE id=$1",[id])
-      :await this.pool.query<{id:string;caller_id:string;callee_id:string;created_at:string}>("SELECT id,caller_id,callee_id,created_at FROM call_links");
-    return r.rows.map(x=>({id:x.id,callerId:x.caller_id,calleeId:x.callee_id,createdAt:Number(x.created_at)}));
+      ?await this.pool.query(`SELECT c.* FROM call_links requested JOIN call_links c
+          ON c.id=COALESCE(requested.canonical_id,requested.id) WHERE requested.id=$1`,[id])
+      :await this.pool.query("SELECT * FROM call_links WHERE canonical_id IS NULL AND revoked_at IS NULL");
+    return r.rows.map(x=>PgPersistence.callLink(x,id));
   }
   async loadAudioLeases() {
     const r=await this.pool.query<{user_id:string;owner:string;expires_at:string}>("SELECT user_id,owner,expires_at FROM platform_audio_leases WHERE expires_at>$1",[Date.now()]);

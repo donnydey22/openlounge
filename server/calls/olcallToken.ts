@@ -10,7 +10,7 @@ import type { CallMedia, TurnIceServer } from "../../src/lib/types";
 import { mintTurnIceServers, STUN_URLS } from "../turnCredentials";
 
 export type OlcallRole = "caller" | "callee";
-export interface OlcallClaims { callId: string; userId: string; role: OlcallRole; exp: number }
+export interface OlcallClaims { callId: string; userId: string; role: OlcallRole; exp: number; link?: true }
 
 /** Covers ringing (<= ~60 s) -> join; a fresh token is minted on every call:get / call:state. */
 export const OLCALL_TOKEN_TTL_S = 300;
@@ -23,8 +23,8 @@ export function signOlcallToken(secret: Buffer | string, c: OlcallClaims): strin
   }
   const key = typeof secret === "string" ? Buffer.from(secret) : secret;
   if (key.length < 32) throw new Error("olcall token: secret must be >= 32 bytes");
-  // Explicit field order == Go struct order (callId, userId, role, exp).
-  const p1 = b64url(Buffer.from(JSON.stringify({ callId: c.callId, userId: c.userId, role: c.role, exp: c.exp }), "utf8"));
+  // Explicit field order == Go JoinClaims order (callId, userId, role, exp, link).
+  const p1 = b64url(Buffer.from(JSON.stringify({ callId: c.callId, userId: c.userId, role: c.role, exp: c.exp, ...(c.link ? { link: true } : {}) }), "utf8"));
   return `${p1}.${b64url(createHmac("sha256", key).update(p1).digest())}`;
 }
 
@@ -41,7 +41,7 @@ export function olcallSecret(env: Env = process.env): Buffer | null {
 }
 
 export interface OlcallCallRef {
-  id: string; callerId: string; calleeId: string; callerPlatform?: string; calleePlatform?: string;
+  id: string; callerId: string; calleeId: string; callerPlatform?: string; calleePlatform?: string; link?: boolean;
 }
 
 /** Participant check only: there is no switch and no other media path. */
@@ -63,7 +63,7 @@ export function olcallMediaFor(call: OlcallCallRef | null | undefined, userId: s
   const role: OlcallRole = userId === call!.callerId ? "caller" : "callee";
   const turn = mintTurnIceServers(call!.id, userId, { secret: env.OLCALL_TURN_SECRET ?? null }) ?? [];
   return {
-    provider: "olcall", url, token: signOlcallToken(secret, { callId: call!.id, userId, role, exp }), callId: call!.id, expiresAt: exp,
+    provider: "olcall", url, token: signOlcallToken(secret, { callId: call!.id, userId, role, exp, ...(call!.link ? { link: true as const } : {}) }), callId: call!.id, expiresAt: exp,
     // same list Pion serves: STUN + TURN/TURNS on OL coturn with temporary shared-secret credentials (direct first, relay fallback)
     // (the STUN entry carries no credentials; CallMedia.iceServers is typed for the TURN shape the clients already parse)
     ...(turn.length ? { iceServers: [{ urls: [...STUN_URLS] } as unknown as TurnIceServer, ...turn] } : {}),
@@ -75,7 +75,8 @@ export function withOlcallMedia<T>(userId: string, payload: T, env: Env = proces
   try {
     const p = payload as unknown as { call?: OlcallCallRef; media?: CallMedia | null };
     if (!p || typeof p !== "object" || !("media" in p)) return payload;
-    return { ...p, media: p.call ? olcallMediaFor(p.call, userId, env) : null } as unknown as T;
+    // Null is a consent boundary (ringing invite): never manufacture credentials for it.
+    return { ...p, media: p.media == null ? null : p.call ? olcallMediaFor(p.call, userId, env) : null } as unknown as T;
   } catch {
     const p = payload as unknown as Record<string, unknown>;
     return (p && typeof p === "object" && "media" in p ? { ...p, media: null } : payload) as T;
@@ -112,13 +113,15 @@ export function phaseOfLeg(s: OlcallLegSnapshot): "calling" | "ringing" | "activ
 }
 export const OLCALL_EVENT_TTL_S = 120;
 export const OLCALL_EVENT_TIMEOUT_MS = 3000;
+export interface OlcallEventMeta { invitationId?: string; ringTo?: OlcallRole }
 
-export function signOlcallEventToken(secret: Buffer | string, c: { callId: string; event: OlcallEvent; exp: number }): string {
+export function signOlcallEventToken(secret: Buffer | string, c: { callId: string; event: OlcallEvent; exp: number; invitationId?: string; ringTo?: OlcallRole }): string {
   if (!c.callId || !OLCALL_EVENTS.includes(c.event) || !Number.isInteger(c.exp)) throw new Error("olcall event token: invalid claims");
   const key = typeof secret === "string" ? Buffer.from(secret) : secret;
   if (key.length < 32) throw new Error("olcall token: secret must be >= 32 bytes");
-  // Explicit field order == Go EventClaims order (callId, event, exp).
-  const p1 = b64url(Buffer.from(JSON.stringify({ callId: c.callId, event: c.event, exp: c.exp }), "utf8"));
+  // Explicit field order == Go EventClaims order (callId, event, exp, invitationId, ringTo).
+  const p1 = b64url(Buffer.from(JSON.stringify({ callId: c.callId, event: c.event, exp: c.exp,
+    ...(c.invitationId ? { invitationId: c.invitationId } : {}), ...(c.ringTo ? { ringTo: c.ringTo } : {}) }), "utf8"));
   return `${p1}.${b64url(createHmac("sha256", key).update(p1).digest())}`;
 }
 
@@ -139,11 +142,11 @@ export function olcallEventUrl(env: Env = process.env): string | null {
  * never retried: the call server is the single writer of call:state, and only its returned snapshots are relayed.
  */
 export async function forwardOlcallEvent(event: OlcallEvent, callId: string, env: Env = process.env, now = Date.now(),
-  fetchImpl: typeof fetch = fetch): Promise<OlcallFireResult> {
+  fetchImpl: typeof fetch = fetch, meta: OlcallEventMeta = {}): Promise<OlcallFireResult> {
   try {
     const url = olcallEventUrl(env); const secret = olcallSecret(env);
     if (!url || !secret || !callId) return NO_RESULT(0);
-    const token = signOlcallEventToken(secret, { callId, event, exp: Math.floor(now / 1000) + OLCALL_EVENT_TTL_S });
+    const token = signOlcallEventToken(secret, { callId, event, exp: Math.floor(now / 1000) + OLCALL_EVENT_TTL_S, ...meta });
     const r = await fetchImpl(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ token }),
       signal: AbortSignal.timeout(OLCALL_EVENT_TIMEOUT_MS) });
     const legs: OlcallFireResult["legs"] = {};
@@ -160,12 +163,13 @@ export async function forwardOlcallEvent(event: OlcallEvent, callId: string, env
  * parallel HTTP requests can arrive out of order and the server's state machine would refuse accept-before-start.
  * Each send still has its own timeout, so a slow or dead call server delays only the observer events, never the call.
  */
-export function olcallEventQueue(send: (event: OlcallEvent, callId: string) => Promise<OlcallFireResult> = forwardOlcallEvent,
+export function olcallEventQueue(send: (event: OlcallEvent, callId: string, meta?: OlcallEventMeta) => Promise<OlcallFireResult> =
+  (event, callId, meta) => forwardOlcallEvent(event, callId, process.env, Date.now(), fetch, meta),
   onResult: (event: OlcallEvent, callId: string, status: number) => void = () => {}) {
   const tails = new Map<string, Promise<unknown>>();
-  return (event: OlcallEvent, callId: string): Promise<OlcallFireResult> => {
+  return (event: OlcallEvent, callId: string, meta: OlcallEventMeta = {}): Promise<OlcallFireResult> => {
     const prev = tails.get(callId) ?? Promise.resolve();
-    const next = prev.then(() => send(event, callId)).then(
+    const next = prev.then(() => send(event, callId, meta)).then(
       (r) => { try { onResult(event, callId, r.status); } catch { /* log only */ } return r; },
       () => NO_RESULT(0));
     tails.set(callId, next);

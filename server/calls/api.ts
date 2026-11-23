@@ -45,7 +45,9 @@ export async function handleCallsHttp(req: IncomingMessage, res: ServerResponse,
   const [, callId, decline] = m;
   if (bridgeMode()) {
     if (req.method !== (decline ? "POST" : "GET")) return json(res,405,{ok:false,error:"Method not allowed"});
-    try { const r=await remoteCall(uid,"http-"+randomUUID(),decline?"call:decline":"call:get",{callId});
+    const body = decline ? await readJson(req).catch((): Record<string, unknown> => ({})) : {};
+    const invitationId = typeof body.invitationId === "string" ? body.invitationId : undefined;
+    try { const r=await remoteCall(uid,"http-"+randomUUID(),decline?"call:decline":"call:get",{callId,...(invitationId?{invitationId}:{})});
       if(!r.ok)return json(res,r.reason==="calling_unavailable"?503:404,r);
       if(decline)return json(res,200,{ok:true,phase:r.call?.phase??"ended"});
       const c=r.call;return json(res,200,{ok:true,call:{id:c.id,phase:c.phase,outcome:c.outcome??null,video:c.video,callerId:c.callerId,calleeId:c.calleeId,expiresAt:c.expiresAt}});
@@ -54,7 +56,8 @@ export async function handleCallsHttp(req: IncomingMessage, res: ServerResponse,
   if (!s) return json(res, 503, { ok: false, error: "Unavailable" });
   if (decline) {
     if (req.method !== "POST") return json(res, 405, { ok: false, error: "Method not allowed" });
-    const r = s.decline(callId, uid);
+    const body=await readJson(req).catch((): Record<string, unknown>=>({}));
+    const r = s.decline(callId, uid, typeof body.invitationId==="string"?body.invitationId:undefined);
     return json(res, r.ok ? 200 : 404, r.ok ? { ok: true, phase: r.call?.phase ?? "ended" } : r);
   }
   if (req.method !== "GET") return json(res, 405, { ok: false, error: "Method not allowed" });
@@ -93,7 +96,7 @@ export async function handleTokenDecline(req: IncomingMessage, res: ServerRespon
   if (bridgeMode()) {
     // Stable DO request id makes transport retries safe. Consume only after a definite remote result;
     // a temporary cross-host failure must not burn the notification's only decline capability.
-    try { const r=await remoteCall(v.userId,"http-token-"+v.nonce,"call:decline",{callId,tokenDecline:true},"ol-rc-v1","decline-"+v.nonce);
+    try { const r=await remoteCall(v.userId,"http-token-"+v.nonce,"call:decline",{callId,tokenDecline:true,...(v.invitationId?{invitationId:v.invitationId}:{})},"ol-rc-v1","decline-"+v.nonce);
       if(!r.ok)return fail(r.error==="wrong_user"?403:r.error==="unknown"?404:409,r.error??"answered");
       if(!tokens.consume(v.nonce!,v.exp!))return fail(409,"replayed");
       json(res,200,{ok:true,phase:r.call?.phase??"ended"});return true;
@@ -102,9 +105,10 @@ export async function handleTokenDecline(req: IncomingMessage, res: ServerRespon
   if (!s) return json(res, 503, { ok: false, error: "Unavailable" }), true;
   const c = s.peek(callId, v.userId);
   if (!c) return fail(404, "unknown"); // unknown/purged call, or the token's user isn't in it
-  if (c.calleeId !== v.userId) return fail(403, "wrong_user");
-  if (c.phase === "active") return fail(409, "answered");
+  if (c.inviteeId ? c.inviteeId!==v.userId : c.calleeId !== v.userId) return fail(403, "wrong_user");
+  if (v.invitationId&&c.invitationId!==v.invitationId)return fail(409,"wrong_invitation");
+  if (c.invitationOutcome === "completed" || (!c.link && c.phase === "active")) return fail(409, "answered");
   if (!tokens.consume(v.nonce!, v.exp!)) return fail(409, "replayed");
-  const r = s.decline(callId, v.userId);
+  const r = s.decline(callId, v.userId, v.invitationId);
   return json(res, r.ok ? 200 : 404, r.ok ? { ok: true, phase: r.call?.phase ?? "ended" } : r), true;
 }

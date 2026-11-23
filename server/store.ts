@@ -63,6 +63,7 @@ import {
   type PersistedDb,
   type SessionRecord,
   type UserRecord,
+  type CallLinkRecord,
 } from "./persistence";
 
 interface ParticipantRecord {
@@ -244,9 +245,33 @@ export class Store {
   private events: StoreEvents | null = null;
   /** Generic audio occupancy, loaded before accepting platform traffic. Lifecycle remains on DO. */
   readonly audioAdmissionLeases=new Map<string,{owner:string;until:number}>();
-  /** durable call links (Donny t6082u): Postgres only; the JSON dev backend keeps links in memory */
-  async saveCallLink(l:{id:string;callerId:string;calleeId:string;createdAt:number}){await this.backend?.saveCallLink?.(l)}
-  async loadCallLinks(id?:string){return (await this.backend?.loadCallLinks?.(id))??[]}
+  /** Durable pair rooms: Postgres in production; this map is only the single-process JSON development fallback. */
+  private readonly memoryCallLinks = new Map<string,CallLinkRecord>();
+  async saveCallLink(l:CallLinkRecord){
+    if(this.backend?.saveCallLink)return this.backend.saveCallLink(l);
+    this.memoryCallLinks.set(l.id,{...l});
+  }
+  async resolveCallLink(creatorId:string,peerId:string,createdAt:number){
+    if(this.backend?.resolveCallLink)return this.backend.resolveCallLink(creatorId,peerId,createdAt);
+    const pairKey=[creatorId,peerId].sort().join(":");
+    const old=[...this.memoryCallLinks.values()].find(l=>l.pairKey===pairKey&&!l.canonicalId&&!l.revokedAt);
+    if(old)return {...old};
+    const l:CallLinkRecord={id:randomUUID(),callerId:creatorId,calleeId:peerId,createdAt,ownerId:creatorId,pairKey,canonicalId:null,revokedAt:null,revokedBy:null};
+    this.memoryCallLinks.set(l.id,l);return {...l};
+  }
+  async revokeCallLink(id:string,ownerId:string,revokedAt:number){
+    if(this.backend?.revokeCallLink)return this.backend.revokeCallLink(id,ownerId,revokedAt);
+    const found=this.memoryCallLinks.get(id);const canonical=found?.canonicalId?this.memoryCallLinks.get(found.canonicalId):found;
+    if(!canonical||canonical.ownerId!==ownerId||canonical.revokedAt)return null;
+    const next={...canonical,revokedAt,revokedBy:ownerId};this.memoryCallLinks.set(next.id,next);return next;
+  }
+  async loadCallLinks(id?:string):Promise<CallLinkRecord[]>{
+    if(this.backend?.loadCallLinks)return this.backend.loadCallLinks(id);
+    if(!id)return [...this.memoryCallLinks.values()].filter(l=>!l.canonicalId&&!l.revokedAt).map(l=>({...l}));
+    const found=this.memoryCallLinks.get(id);if(!found)return [];
+    const canonical=found.canonicalId?this.memoryCallLinks.get(found.canonicalId):found;
+    return canonical?[{...canonical,...(id!==canonical.id?{requestedId:id}:{})}]:[];
+  }
   async persistAudioAdmission(owner:string,users:string[],until:number){return await this.backend?.writeAudioLeases?.(owner,users,until)??true}
   private backend: Persistence | null = null;
   private flushChain: Promise<void> = Promise.resolve();
@@ -2363,23 +2388,29 @@ export class Store {
     return { ok: true };
   }
 
-  /** The call's service message in the DM (one per call, caller → callee). Missed/cancelled/busy stay unread for the callee. */
+  /** One server-derived bubble per durable room; each invitation updates it in place. */
   appendCallMessage(meta: CallMeta, calleeId: string) {
-    const existing = this.dms.get([meta.callerId, calleeId].sort().join("|"))?.find(m => m.kind === "call" && m.call?.id === meta.id);
-    if (existing) return existing;
+    const key=conversationId(meta.callerId,calleeId);
+    const existing = this.dms.get(key)?.find(m => m.kind === "call" && m.call?.id === meta.id);
     const kindWord = meta.video ? "video call" : "audio call";
     const icon = meta.video ? "📹" : "📞";
     const dur = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
-    const text =
-      meta.outcome === "completed"
-        ? `${icon} ${meta.video ? "Video" : "Audio"} call · ${dur(meta.durationSec)}`
-        : meta.outcome === "declined"
-          ? `${icon} Declined ${kindWord}`
-          : meta.outcome === "failed"
-            ? `${icon} Call failed`
-            : `${icon} Missed ${kindWord}`;
+    const text = meta.roomRevoked ? `${icon} Open Lounge call link revoked`
+      : meta.outcome === "pending" ? `${icon} Open Lounge call · Join`
+      : meta.outcome === "completed" ? `${icon} ${meta.video ? "Video" : "Audio"} call · ${dur(meta.durationSec)}`
+      : meta.outcome === "declined" ? `${icon} Declined ${kindWord}`
+      : meta.outcome === "failed" ? `${icon} Call failed` : `${icon} Missed ${kindWord}`;
     const missed = meta.outcome === "missed" || meta.outcome === "cancelled" || meta.outcome === "busy";
-    return this.appendDm(meta.callerId, calleeId, text, undefined, { kind: "call", roomId: `call-${meta.id}`, call: meta, read: !missed });
+    if(!existing)return this.appendDm(meta.callerId,calleeId,text,undefined,{kind:"call",roomId:`call-${meta.id}`,call:meta,read:!missed});
+    existing.fromId=meta.callerId;existing.toId=calleeId;
+    const from=this.users.get(meta.callerId);if(from){existing.fromName=from.name;existing.fromColor=from.color;}
+    const previousInvitation=existing.call?.invitationId;const previousOutcome=existing.call?.outcome;
+    existing.text=text;existing.call={...meta};existing.roomId=`call-${meta.id}`;
+    // The same bubble transitions pending -> missed: that terminal transition, not a new invitation id, makes it
+    // unread. Repeated updates stay unread; a later answered/declined/pending lifecycle is not an unread missed call.
+    if(missed){if(previousInvitation!==meta.invitationId||previousOutcome!==meta.outcome)existing.readAt=null;}
+    else existing.readAt=Date.now();
+    this.scheduleSave();this.events?.dmMessage(existing);return existing;
   }
 
   /** Calls tab: the viewer's call service messages across 1:1 chats, newest first (respects blocks + "remove chat"). */

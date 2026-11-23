@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { CallService, CALL_DETACHED_MS } from "../../server/calls/service";
+import { CallService, CALL_RECONNECT_GRACE_MS } from "../../server/calls/service";
 import type { CallMediaBackend } from "../../server/calls/mediaBackend";
 
 const backend = (): CallMediaBackend => ({ provider: "p2p" as const, issue: async ({ callId, userId }) => ({ provider: "p2p" as const, url: "x", token: `${callId}-${userId}` }), close: () => {} });
@@ -25,7 +25,7 @@ test("reconnect: detached peer → other side told offline (detached) once, then
     clock.now += 5_000; s._sweep();
     const off = peerEvents();
     assert.equal(off.length, 1, "exactly one notice");
-    assert.deepEqual({ to: off[0].to, online: off[0].d.online, detached: off[0].d.detached, graceMs: off[0].d.graceMs }, { to: "a", online: false, detached: true, graceMs: CALL_DETACHED_MS });
+    assert.deepEqual({ to: off[0].to, online: off[0].d.online, detached: off[0].d.detached, graceMs: off[0].d.graceMs }, { to: "a", online: false, detached: true, graceMs: CALL_RECONNECT_GRACE_MS });
     await s.get_(st.call.id, "b", "cb2");
     s._sweep();
     const on = peerEvents();
@@ -51,7 +51,7 @@ test("reconnect: a quick re-join (< notice window) sends nothing", async () => {
   } finally { s.dispose(); }
 });
 
-test("reconnect: detached past CALL_DETACHED_MS still ends the call (unchanged)", async () => {
+test("reconnect: detached past grace releases occupancy and preserves the same room", async () => {
   const clock = { now: 1_700_000_000_000 };
   const { s } = svc(clock);
   try {
@@ -59,7 +59,10 @@ test("reconnect: detached past CALL_DETACHED_MS still ends the call (unchanged)"
     assert.ok(st.ok); if (!st.ok) return;
     await s.accept(st.call.id, "b", "cb");
     s.connClosed("cb", "b");
-    for (let t = 0; t <= CALL_DETACHED_MS + 10_000; t += 5_000) { s._sweep(); clock.now += 5_000; }
-    assert.equal((s as any).calls.get(st.call.id).phase, "ended");
+    for (let t = 0; t <= CALL_RECONNECT_GRACE_MS + 10_000; t += 5_000) { s._sweep(); clock.now += 5_000; }
+    assert.equal((s as any).calls.get(st.call.id).phase, "calling");
+    assert.equal(s.isBusy("b"), false); assert.equal(s.isBusy("a"), true);
+    const rejoined = await s.joinLink(st.call.id, "b", "cb2");
+    assert.ok(rejoined.ok); assert.equal(rejoined.ok && rejoined.call.id, st.call.id);
   } finally { s.dispose(); }
 });
