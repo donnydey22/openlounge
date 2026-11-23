@@ -92,7 +92,7 @@ test("durable identity survives every clock; disconnected occupancy alone is rel
   const s = svc({ clock, msgs: msgs as unknown[] });
   try {
     const r = await s.createLink("a", "b"); assert.ok(r.ok); if (!r.ok) return;
-    await s.joinLink(r.call.id, "a", "ca");
+    await s.joinLink(r.call.id, "a", "ca"); await s.joinLink(r.call.id, "b", "cb");
     (s as unknown as { sweep(): void }).sweep(); // start the offline reconnect-grace clock
     clock.t += 60_000;
     (s as unknown as { sweep(): void }).sweep();
@@ -101,6 +101,7 @@ test("durable identity survives every clock; disconnected occupancy alone is rel
     clock.t = r.call.createdAt + 6_000_000;
     const late = await s.joinLink(r.call.id, "b", "cb");
     assert.ok(late.ok && late.media); assert.equal(late.ok && late.call.id, r.call.id);
+    assert.ok((await s.joinLink(r.call.id, "a", "ca2")).ok); // do not leave a ring pending across the final clock advance
     clock.t += 24 * 3_600_000; (s as unknown as { sweep(): void }).sweep();
     assert.ok(msgs.length > 0); assert.ok(msgs.every((m) => m.id === r.call.id));
     assert.equal((await s.get_(r.call.id, "a")).ok, true);
@@ -119,10 +120,10 @@ test("a leaver releases only their occupancy; the same empty room remains joinab
     const r = await s.createLink("a", "b"); assert.ok(r.ok); if (!r.ok) return;
     await s.joinLink(r.call.id, "a", "ca"); await s.joinLink(r.call.id, "b", "cb");
     assert.deepEqual(s.room(r.call.id, "a"), { ok: true, here: ["a", "b"] });
-    const h = s.hangup(r.call.id, "b"); assert.ok(h.ok); assert.equal(h.ok && h.call.phase, "calling");
+    const h = await s.hangup(r.call.id, "b"); assert.ok(h.ok); assert.equal(h.ok && h.call.phase, "calling");
     assert.equal(s.isBusy("b"), false); assert.equal(s.isBusy("a"), true);
     assert.deepEqual(s.room(r.call.id, "a"), { ok: true, here: ["a"] });
-    s.hangup(r.call.id, "a"); // everyone left; the durable room itself did not end
+    await s.hangup(r.call.id, "a"); // everyone left; the durable room itself did not end
     assert.deepEqual(s.room(r.call.id, "a"), { ok: true, here: [] });
     assert.ok(msgs.length > 0); assert.ok(msgs.every((m) => m.id === r.call.id));
     assert.equal(msgs.at(-1)?.outcome, "completed");
@@ -160,6 +161,7 @@ test("creator-left cleanup releases a disconnected occupant but never deletes th
   try {
     const r = await s.createLink("a", "b"); assert.ok(r.ok); if (!r.ok) return;
     const j = await s.joinLink(r.call.id, "b", "cb"); assert.ok(j.ok);
+    assert.ok((await s.joinLink(r.call.id, "a", "ca")).ok); // established call: this test exercises occupancy, not ring expiry
     (s as unknown as { _sweep: () => void })._sweep();
     clock.t += 60_000; (s as unknown as { _sweep: () => void })._sweep();
     assert.equal(s.isBusy("b"), false); // offline past reconnect grace: occupancy and credentials are released

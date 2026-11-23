@@ -214,6 +214,7 @@ export interface Persistence {
   saveCallLink?(l:CallLinkRecord):Promise<void>;
   resolveCallLink?(creatorId:string,peerId:string,createdAt:number):Promise<CallLinkRecord>;
   revokeCallLink?(id:string,ownerId:string,revokedAt:number):Promise<CallLinkRecord | null>;
+  terminateCallLink?(id:string,userId:string,endedAt:number):Promise<CallLinkRecord | null>;
   loadCallLinks?(id?:string):Promise<CallLinkRecord[]>;
   /** human-readable location for logs (password redacted) */
   where: string;

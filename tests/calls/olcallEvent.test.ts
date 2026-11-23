@@ -57,10 +57,10 @@ test("service fires call:start, call:accept, call:decline once each, in order", 
     const one = await s.start("a", "b", false, "ca"); assert.ok(one.ok); if (!one.ok) return;
     await s.accept(one.call.id, "b", "cb");
     await s.accept(one.call.id, "b", "cb"); // same-device re-accept: no second event
-    s.hangup(one.call.id, "a"); // media leaves over its raw socket; the durable room is not ended
+    await s.hangup(one.call.id, "a"); // media leaves over its raw socket; the durable room is not ended
     const two = await s.start("c", "d", false, "cc"); assert.ok(two.ok); if (!two.ok) return;
-    s.decline(two.call.id, "d");
-    s.decline(two.call.id, "d"); // already ended: no second event
+    await s.decline(two.call.id, "d");
+    await s.decline(two.call.id, "d"); // already ended: no second event
     assert.deepEqual(seen, [`call:link|${one.call.id}`, `call:link|${one.call.id}`, `call:start|${one.call.id}`, `call:accept|${one.call.id}`,
       `call:link|${two.call.id}`, `call:link|${two.call.id}`, `call:start|${two.call.id}`, `call:decline|${two.call.id}`]);
   } finally { s.dispose?.(); }

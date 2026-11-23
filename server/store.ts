@@ -252,7 +252,8 @@ export class Store {
     this.memoryCallLinks.set(l.id,{...l});
   }
   async resolveCallLink(creatorId:string,peerId:string,createdAt:number){
-    if(this.backend?.resolveCallLink)return this.backend.resolveCallLink(creatorId,peerId,createdAt);
+    // owner/caller/callee FKs must see users created or changed since the last debounced snapshot.
+    if(this.backend?.resolveCallLink){await this.flush(true);return this.backend.resolveCallLink(creatorId,peerId,createdAt);}
     const pairKey=[creatorId,peerId].sort().join(":");
     const old=[...this.memoryCallLinks.values()].find(l=>l.pairKey===pairKey&&!l.canonicalId&&!l.revokedAt);
     if(old)return {...old};
@@ -264,6 +265,12 @@ export class Store {
     const found=this.memoryCallLinks.get(id);const canonical=found?.canonicalId?this.memoryCallLinks.get(found.canonicalId):found;
     if(!canonical||canonical.ownerId!==ownerId||canonical.revokedAt)return null;
     const next={...canonical,revokedAt,revokedBy:ownerId};this.memoryCallLinks.set(next.id,next);return next;
+  }
+  async terminateCallLink(id:string,userId:string,endedAt:number){
+    if(this.backend?.terminateCallLink)return this.backend.terminateCallLink(id,userId,endedAt);
+    const found=this.memoryCallLinks.get(id);const canonical=found?.canonicalId?this.memoryCallLinks.get(found.canonicalId):found;
+    if(!canonical||(canonical.callerId!==userId&&canonical.calleeId!==userId)||canonical.revokedAt)return null;
+    const next={...canonical,revokedAt:endedAt,revokedBy:userId};this.memoryCallLinks.set(next.id,next);return next;
   }
   async loadCallLinks(id?:string):Promise<CallLinkRecord[]>{
     if(this.backend?.loadCallLinks)return this.backend.loadCallLinks(id);

@@ -120,7 +120,8 @@ export function wireCalls(io: WsHub, isForeground: (userId: string) => boolean) 
     olcallEvent: (event, callId, meta) => olcallEvents(event, callId, meta),
     publicOrigin: (process.env.PUBLIC_ORIGIN || "https://openlounge.app").replace(/\/+$/, ""),
     linkStore: { save: (l) => store.saveCallLink(l), load: (id) => store.loadCallLinks(id),
-      resolve: (a,b,at) => store.resolveCallLink(a,b,at), revoke: (id,owner,at) => store.revokeCallLink(id,owner,at) },
+      resolve: (a,b,at) => store.resolveCallLink(a,b,at), revoke: (id,owner,at) => store.revokeCallLink(id,owner,at),
+      terminate: (id,user,at) => store.terminateCallLink(id,user,at) },
   });
   const cur = svc;
   void svc.restoreLinks(); // links made before this boot stay joinable (Donny t6082u)
@@ -164,14 +165,13 @@ export function attachCallHandlers(socket: Conn, authed: (ack: AckFn | undefined
     authed(ack, (uid) => void ((callUser = uid), s().accept(callId, uid, socket.id, platform)).then(ack, () => ack({ ok: false, error: "Couldn't answer" }))),
   );
   socket.on("call:decline", ({ callId, invitationId, message }: { callId: string; invitationId?:string; message?: string }, ack: AckFn = noop) =>
-    authed(ack, (uid) => {
-      const r = s().decline(callId, uid, invitationId);
+    authed(ack, (uid) => void s().decline(callId, uid, invitationId).then((r) => {
       // quick reply from the ring screen ("Can't talk now…") goes into the chat as a normal message
       if (r.ok && typeof message === "string" && message.trim() && "call" in r && r.call) store.sendDm(uid, r.call.callerId, message.trim().slice(0, 500));
       ack(r);
-    }),
+    }, () => ack({ ok: false, error: "Couldn't decline" }))),
   );
-  socket.on("call:hangup", ({ callId }: { callId: string }, ack: AckFn = noop) => authed(ack, (uid) => ack(s().hangup(callId, uid))));
+  socket.on("call:hangup", ({ callId }: { callId: string }, ack: AckFn = noop) => authed(ack, (uid) => void s().hangup(callId, uid).then(ack, () => ack({ ok: false, error: "Couldn't hang up" }))));
   socket.on("call:video", ({ callId, on }: { callId: string; on: boolean }, ack: AckFn = noop) => authed(ack, (uid) => ack(s().setVideo(callId, uid, !!on))));
   // FX-081 per-stream telemetry (every 5 s per client): sanitized, bounded per call, one log line per sample
   socket.on("call:telemetry", (d: unknown, ack: AckFn = noop) =>

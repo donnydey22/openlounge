@@ -9,7 +9,7 @@ import { callEngine } from "@/lib/calls/engine";
 import { installAudioUnlock } from "@/lib/audioUnlock";
 import { installAppLockPresence } from "@/lib/calls/appLockPresence";
 import { needsBackgroundRing, startBackgroundRing, stopBackgroundRing } from "@/lib/calls/backgroundRing";
-import { appVisible, NATIVE_LOCK_EVENT, NATIVE_VISIBILITY_EVENT } from "@/lib/realtime";
+import { NATIVE_LOCK_EVENT, NATIVE_VISIBILITY_EVENT } from "@/lib/realtime";
 import { native } from "@/lib/native";
 import { checkMediaPermissionsSilently } from "@/lib/calls/permissions";
 import { useCall } from "./useCall";
@@ -167,9 +167,9 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
         };
         if (needsBackgroundRing()) startBackgroundRing(info);
         else stopBackgroundRing(s.call.id);
-        // While App Lock / backgrounded, ask the native shell to surface IncomingCallActivity / CallKit
-        // even if the FCM/VoIP push is still in flight (WS often wins the race).
-        if (!appVisible() && lastIncomingNative.current !== s.call.id) {
+        // The native shell owns the incoming banner in the foreground, App Lock, and background. The web overlay
+        // remains the browser fallback; native shells hide it through their existing CallWebOverlay style.
+        if (lastIncomingNative.current !== s.call.id) {
           lastIncomingNative.current = s.call.id;
           postNativeCall({
             type: "call:incoming",

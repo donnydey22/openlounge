@@ -57,7 +57,7 @@ export async function handleCallsHttp(req: IncomingMessage, res: ServerResponse,
   if (decline) {
     if (req.method !== "POST") return json(res, 405, { ok: false, error: "Method not allowed" });
     const body=await readJson(req).catch((): Record<string, unknown>=>({}));
-    const r = s.decline(callId, uid, typeof body.invitationId==="string"?body.invitationId:undefined);
+    const r = await s.decline(callId, uid, typeof body.invitationId==="string"?body.invitationId:undefined);
     return json(res, r.ok ? 200 : 404, r.ok ? { ok: true, phase: r.call?.phase ?? "ended" } : r);
   }
   if (req.method !== "GET") return json(res, 405, { ok: false, error: "Method not allowed" });
@@ -109,6 +109,6 @@ export async function handleTokenDecline(req: IncomingMessage, res: ServerRespon
   if (v.invitationId&&c.invitationId!==v.invitationId)return fail(409,"wrong_invitation");
   if (c.invitationOutcome === "completed" || (!c.link && c.phase === "active")) return fail(409, "answered");
   if (!tokens.consume(v.nonce!, v.exp!)) return fail(409, "replayed");
-  const r = s.decline(callId, v.userId, v.invitationId);
+  const r = await s.decline(callId, v.userId, v.invitationId);
   return json(res, r.ok ? 200 : 404, r.ok ? { ok: true, phase: r.call?.phase ?? "ended" } : r), true;
 }

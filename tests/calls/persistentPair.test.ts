@@ -51,6 +51,11 @@ function harness() {
         if (!found || found.ownerId !== ownerId || found.revokedAt) return null;
         const next = { ...found, revokedAt, revokedBy: ownerId }; rows.set(next.id, next); return copy(next);
       },
+      terminate: async (id, userId, endedAt) => {
+        const requested = rows.get(id); const found = requested ? canonical(requested) : undefined;
+        if (!found || (found.callerId !== userId && found.calleeId !== userId) || found.revokedAt) return null;
+        const next = { ...found, revokedAt: endedAt, revokedBy: userId }; rows.set(next.id, next); return copy(next);
+      },
     },
   });
   return { s, rows, events, msgs, issued, clock, setHook: (next: Hook) => { hook = next; } };
@@ -117,23 +122,38 @@ test("aliases reject authoritatively after owner revoke; a new pair resolution g
   } finally { s.dispose(); }
 });
 
-test("stale Ack, Decline, and timeout cannot terminate a successor invitation", async () => {
-  const { s, clock } = harness();
+test("stale Ack, Decline, and timeout cannot terminate a successor invitation or replacement link", async () => {
+  const { s, rows, clock } = harness();
   try {
     const first = await s.start("a", "b", true, "ca"); assert.ok(first.ok); if (!first.ok) return;
     const old = first.call.invitationId!;
     assert.equal(s.ack(first.call.id, "b", randomUUID()).ok, false);
-    assert.equal(s.decline(first.call.id, "b", randomUUID()).ok, false);
-    s.hangup(first.call.id, "a");
+    assert.equal((await s.decline(first.call.id, "b", randomUUID())).ok, false);
+    await s.hangup(first.call.id, "a"); assert.ok(rows.get(first.call.id)?.revokedAt);
     const second = await s.start("a", "b", true, "ca2"); assert.ok(second.ok); if (!second.ok) return;
+    assert.notEqual(second.call.id, first.call.id);
     const current = second.call.invitationId!; assert.notEqual(current, old);
-    (s as unknown as { timeout(id: string, invitation: string): void }).timeout(first.call.id, old);
-    assert.equal(s.ack(first.call.id, "b", old).ok, false); assert.equal(s.decline(first.call.id, "b", old).ok, false);
-    const rec = (s as unknown as { calls: Map<string, { invitation: { id: string; outcome: string | null }; phase: string }> }).calls.get(first.call.id)!;
+    (s as unknown as { timeout(id: string, invitation: string): void }).timeout(second.call.id, old);
+    assert.equal(s.ack(second.call.id, "b", old).ok, false); assert.equal((await s.decline(second.call.id, "b", old)).ok, false);
+    const rec = (s as unknown as { calls: Map<string, { invitation: { id: string; outcome: string | null }; phase: string }> }).calls.get(second.call.id)!;
     assert.equal(rec.invitation.id, current); assert.equal(rec.invitation.outcome, null);
-    clock.now += 31_000; (s as unknown as { timeout(id: string, invitation: string): void }).timeout(first.call.id, current);
-    assert.equal(rec.invitation.outcome, "missed"); assert.notEqual(rec.phase, "ended");
-    assert.equal((await s.get_(first.call.id, "a")).ok, true);
+    clock.now += 31_000; (s as unknown as { timeout(id: string, invitation: string): void }).timeout(second.call.id, current);
+    await new Promise(setImmediate);
+    assert.equal(rec.invitation.outcome, "missed"); assert.equal(rec.phase, "ended"); assert.ok(rows.get(second.call.id)?.revokedAt);
+    assert.equal((await s.get_(second.call.id, "a")).ok, false);
+  } finally { s.dispose(); }
+});
+
+test("red-X Decline durably terminates the same pre-seeded link and rejects rejoin", async () => {
+  const { s, rows } = harness();
+  try {
+    const room = await s.start("a", "b", true, "ca"); assert.ok(room.ok); if (!room.ok) return;
+    const declined = await s.decline(room.call.id, "b", room.call.invitationId!); assert.ok(declined.ok);
+    assert.equal(declined.ok && declined.call.phase, "ended"); assert.ok(rows.get(room.call.id)?.revokedAt);
+    const rejoin = await s.joinLink(room.call.id, "a", "ca2"); assert.equal(rejoin.ok, false);
+    assert.equal(!rejoin.ok && rejoin.reason, "revoked");
+    const replacement = await s.start("a", "b", true, "ca3"); assert.ok(replacement.ok);
+    assert.ok(replacement.ok && replacement.call.id !== room.call.id);
   } finally { s.dispose(); }
 });
 
@@ -150,7 +170,7 @@ test("registration and Accept fail closed without media; retry and every full re
     setHook(async (event, id) => reply(event, id));
     const answered = await s.joinLink(room.call.id, "b", "cb"); assert.ok(answered.ok && answered.media);
     const firstToken = producer.ok && producer.media?.token;
-    s.hangup(room.call.id, "a"); const rejoined = await s.joinLink(room.call.id, "a", "ca2"); assert.ok(rejoined.ok && rejoined.media);
+    await s.hangup(room.call.id, "a"); const rejoined = await s.joinLink(room.call.id, "a", "ca2"); assert.ok(rejoined.ok && rejoined.media);
     assert.notEqual(rejoined.ok && rejoined.media?.token, firstToken);
     assert.equal(issued.filter((x) => x.callId === room.call.id && x.userId === "a").length, 2);
   } finally { s.dispose(); }
@@ -189,7 +209,7 @@ test("one server-derived bubble records pending, duration, and later missed gene
   try {
     const first = await s.start("a", "b", true, "ca"); assert.ok(first.ok); if (!first.ok) return;
     clock.now += 2_000; await s.accept(first.call.id, "b", "cb");
-    clock.now += 12_000; s.hangup(first.call.id, "a"); s.hangup(first.call.id, "b");
+    clock.now += 12_000; await s.hangup(first.call.id, "a"); await s.hangup(first.call.id, "b");
     assert.equal(msgs.at(-1)?.outcome, "completed"); assert.equal(msgs.at(-1)?.durationSec, 12);
     const second = await s.start("a", "b", true, "ca2"); assert.ok(second.ok); if (!second.ok) return;
     assert.notEqual(second.call.invitationId, first.call.invitationId);

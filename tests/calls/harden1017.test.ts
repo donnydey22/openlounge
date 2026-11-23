@@ -33,20 +33,21 @@ test("busy: a live-map entry for an ended or missing call never makes the next d
   } finally { s.dispose(); }
 });
 
-test("busy: a lost invitation timer still becomes missed without ending or blocking the durable room", async () => {
+test("busy: a lost invitation timer becomes missed and terminates only that pre-seeded link", async () => {
   const clock = { now: 1_700_000_000_000 }, logs: string[] = [];
   const s = svc(clock, { logs });
   try {
     const a = await s.start("a", "b", false, "ca"); assert.ok(a.ok); if (!a.ok) return;
     // Ringing alone does not occupy the invitee; only Accept/media occupancy makes them busy.
-    const other = await s.start("x", "b", false, "cx"); assert.ok(other.ok); if (other.ok) s.hangup(other.call.id, "x");
+    const other = await s.start("x", "b", false, "cx"); assert.ok(other.ok); if (other.ok) await s.hangup(other.call.id, "x");
     const rec = (s as any).calls.get(a.call.id); clearTimeout(rec.timer); rec.timer = null; // simulate a lost ring timer
     clock.now += 51_000; s._sweep();
-    assert.equal(rec.phase, "calling"); assert.equal(rec.outcome, "missed");
+    assert.equal(rec.phase, "ended"); assert.equal(rec.outcome, "missed");
     assert.equal(rec.invitation.outcome, "missed"); assert.ok(logs.includes("call ring timeout"));
-    s.hangup(a.call.id, "a"); // release the inviter's old occupancy before re-entering
+    await s.hangup(a.call.id, "a");
     const ok = await s.start("a", "b", false, "ca2"); assert.ok(ok.ok, JSON.stringify(ok));
-    assert.equal(ok.ok && ok.call.id, a.call.id); assert.equal(s.rtcCall(a.call.id)?.link, true);
+    assert.ok(ok.ok && ok.call.id !== a.call.id, "the next ring resolves a replacement link");
+    assert.equal(ok.ok && s.rtcCall(ok.call.id)?.link, true);
   } finally { s.dispose(); }
 });
 
@@ -89,6 +90,7 @@ test("ended view: only participants of an ENDED call get it (drives the call:dia
   const s = svc(clock);
   try {
     const a = await s.start("a", "b", false, "ca"); assert.ok(a.ok); if (!a.ok) return;
+    assert.ok((await s.accept(a.call.id, "b", "cb")).ok); // established-call leaving remains occupancy-only
     assert.equal(s.endedFor(a.call.id, "b"), null, "live call");
     await s.hangup(a.call.id, "a");
     assert.equal(s.endedFor(a.call.id, "b"), null, "leaving does not end a durable room");
