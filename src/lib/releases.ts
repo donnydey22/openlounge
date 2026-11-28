@@ -1,22 +1,22 @@
 // ONE source for the native builds offered on /download: the page labels AND the iOS install manifest
 // (/downloads/openlounge-ios.plist route) both read this, so a version label can never drift from the file.
-/** Android68: signed 0.3.51 (versionCode 68) from ol-camon-68 9ed57c2 = Android 67 + every link opens camera + mic on (t6111u; the page asks for video on every link join) and a refused camera joins with audio and the camera-off self tile instead of failing the call. Unit tests 98 pass. Physical-device calls not yet run. */
+/** Android69: signed 0.3.52 (versionCode 69) from ol-phase3-impl 7154964 = 68 + Phase 3 + incoming-call banner + fix2 overlay suppression. Unit tests 108 pass. Physical-device calls not yet run. */
 export const ANDROID_RELEASE = {
+  version: "0.3.52",
+  build: 69,
+  file: "/downloads/openlounge-0.3.52-69.apk",
+  size: "42.6 MB",
+  sha256: "48e7900616f1ed747143a516f38a14336e6a297ff668ddcfc32855421283655c",
+  qualifier: "test",
+} as const;
+/** Previous Android build offered on /download: 0.3.51 (68) test. Kept as an unlinked rollback file (stays in public/downloads and direct-hosted; restore = swap these two objects).
+ *  67, 66, 65, 64, 63, 62, 61, 60, 59, 58 test-logs, 57, 55, 54 call-integration, 54 call-log (openlounge-0.3.37-54.apk), 53 (0.3.36) and 52 (0.3.35) also stay in public/downloads and direct-hosted. */
+export const ANDROID_FALLBACK = {
   version: "0.3.51",
   build: 68,
   file: "/downloads/openlounge-0.3.51-68.apk",
   size: "56.6 MB",
   sha256: "5189aff0279d2f2cbbeffea70253fd719d6a936625bcf9b0d6fe8f01669c2ba1",
-  qualifier: "test",
-} as const;
-/** Previous Android build offered on /download: 0.3.50 (67) test. Kept as an unlinked rollback file (stays in public/downloads and direct-hosted; restore = swap these two objects).
- *  66, 65, 64, 63, 62, 61, 60, 59, 58 test-logs, 57, 55, 54 call-integration, 54 call-log (openlounge-0.3.37-54.apk), 53 (0.3.36) and 52 (0.3.35) also stay in public/downloads and direct-hosted. */
-export const ANDROID_FALLBACK = {
-  version: "0.3.50",
-  build: 67,
-  file: "/downloads/openlounge-0.3.50-67.apk",
-  size: "56.6 MB",
-  sha256: "a7304449f08ca0ab2a7d851bcc69987e2839dd307ea4b231fc2f7ab03b7fe8f2",
 } as const;
 export const ANDROID_SIGNER_SHA256 = "62e043661294c5e6c449f01c1cac09b5feadd916e4993dd4bc391af32a04be05";
 
@@ -128,20 +128,20 @@ export const IOS_ARCHIVED_B113 = {
 /** Previous iOS build offered on /download: 0.4.0 (145) test. Kept as an unlinked rollback file (stays in public/downloads and direct-hosted; restore = swap these two objects). 144, 143, 142, 141 and 140 also stay. */
 export const IOS_FALLBACK = {
   version: "0.4.0",
-  build: 145,
-  bundleId: "com.donnydey.openlounge",
-  file: "/downloads/openlounge-ios-0.4.0-b145.ipa",
-  size: "10.1 MB",
-  sha256: "240d795e3943492e08ef4849bf1b079f1749efcd650f674fde88de80057f9739",
-} as const;
-/** iOS146: signed ad-hoc 0.4.0 (build 146) from openlounge-ios ol-camon-146 28684ce = 145 + every link opens camera + mic on (t6111u; the page asks for video on every link join) and a refused camera joins with audio and the camera-off tile instead of failing the call. CI 44723630714 green (107 package tests + 28 app tests, 0 failures). Physical-device calls not yet run. */
-export const IOS_RELEASE = {
-  version: "0.4.0",
   build: 146,
   bundleId: "com.donnydey.openlounge",
   file: "/downloads/openlounge-ios-0.4.0-b146.ipa",
   size: "10.1 MB",
   sha256: "2886dbebcb6e00c7c35595129eb7087a37ae47cceb401992862bb96194a4205f",
+} as const;
+/** iOS147: signed ad-hoc 0.4.0 (build 147) from openlounge-ios ol-ios-147 13bd879 = 146 + Phase 3 + incoming-call banner + fix2/fix3. Codemagic build 6b0a20e5b5cf0a268dff2c3f (Xcode 27.1, clean_slate true, 114 package tests 0 failures, simulator+device builds, AdHoc 3). Physical-device calls not yet run. */
+export const IOS_RELEASE = {
+  version: "0.4.0",
+  build: 147,
+  bundleId: "com.donnydey.openlounge",
+  file: "/downloads/openlounge-ios-0.4.0-b147.ipa",
+  size: "10.1 MB",
+  sha256: "5b6eddc952cf27d23f52ed2cbb8da809204bd269f5fc8d9e85a55da17e1d3944",
   qualifier: "test",
 } as const;
 
