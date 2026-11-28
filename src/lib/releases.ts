@@ -125,7 +125,7 @@ export const IOS_ARCHIVED_B113 = {
 } as const;
 /** iOS128, iOS130, both iOS131 files, iOS131 call-integration, iOS132, iOS135 and iOS136 remain in public/downloads and direct-hosted (unlinked). */
 /** iOS137 also stays in public/downloads and direct-hosted (unlinked). */
-/** Previous iOS build offered on /download: 0.4.0 (145) test. Kept as an unlinked rollback file (stays in public/downloads and direct-hosted; restore = swap these two objects). 144, 143, 142, 141 and 140 also stay. */
+/** iOS147 (0.4.0 build 147, Xcode 27.1 SDK) does not open on iOS 27 (needs UIScene). Its file stays in public/downloads and direct-hosted, unlinked. 146 stays as the rollback file (restore = swap these two objects). 145 and older also stay. */
 export const IOS_FALLBACK = {
   version: "0.4.0",
   build: 146,
@@ -134,14 +134,14 @@ export const IOS_FALLBACK = {
   size: "10.1 MB",
   sha256: "2886dbebcb6e00c7c35595129eb7087a37ae47cceb401992862bb96194a4205f",
 } as const;
-/** iOS147: signed ad-hoc 0.4.0 (build 147) from openlounge-ios ol-ios-147 13bd879 = 146 + Phase 3 + incoming-call banner + fix2/fix3. Codemagic build 6b0a20e5b5cf0a268dff2c3f (Xcode 27.1, clean_slate true, 114 package tests 0 failures, simulator+device builds, AdHoc 3). Physical-device calls not yet run. */
+/** iOS148: signed ad-hoc 0.4.0 (build 148) = iOS147 source (ol-ios-147 13bd879) rebuilt with Xcode 26.6 / iphoneos26.5 SDK (the iOS 146 toolchain) so it opens on iOS 27. Codemagic build 6b0a665ae18d8a79f5993d86 (CI commit 61fa6e5, 114 package tests 0 failures, Release simulator launch test iOS 26.5 pass, AdHoc 3). Physical-device calls not yet run. */
 export const IOS_RELEASE = {
   version: "0.4.0",
-  build: 147,
+  build: 148,
   bundleId: "com.donnydey.openlounge",
-  file: "/downloads/openlounge-ios-0.4.0-b147.ipa",
+  file: "/downloads/openlounge-ios-0.4.0-b148.ipa",
   size: "10.1 MB",
-  sha256: "5b6eddc952cf27d23f52ed2cbb8da809204bd269f5fc8d9e85a55da17e1d3944",
+  sha256: "6116eee66d2e1899eef89465d5806fc4ea6c11514c93a241f0fce64fa975afd4",
   qualifier: "test",
 } as const;
 

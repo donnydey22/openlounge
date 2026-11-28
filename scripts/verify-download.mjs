@@ -41,7 +41,7 @@ for (const rel of [ANDROID_RELEASE, IOS_RELEASE, ...(process.env.VERIFY_ROLLBACK
 {
   const r = await fetch(`${base}/downloads/openlounge-ios.plist`);
   const xml = await r.text();
-  ok(r.status === 200 && xml.includes(binaryUrl(IOS_RELEASE.file)) && xml.includes(`<string>${IOS_RELEASE.bundleId}</string>`) && xml.includes(`<string>${IOS_RELEASE.version}</string>`), `/downloads/openlounge-ios.plist ${r.status}, direct current IPA URL, bundle identifier, and version`);
+  ok(r.status === 200 && xml.includes(binaryUrl(IOS_RELEASE.file)) && xml.includes(`<string>${IOS_RELEASE.bundleId}</string>`) && xml.includes(`<string>${IOS_RELEASE.build}</string>`), `/downloads/openlounge-ios.plist ${r.status}, direct current IPA URL, bundle identifier, and bundle version ${IOS_RELEASE.build}`);
 }
 rmSync(tmp, { recursive: true, force: true });
 console.log(fail ? `verify-download FAILED (${fail})` : "verify-download PASSED");
