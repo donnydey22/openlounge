@@ -242,6 +242,8 @@ export interface CallMeta {
   invitationStartedAt?: number;
   invitationEndedAt?: number;
   roomRevoked?: boolean;
+  /** This ring ended its pre-seeded link; distinct from an owner's explicit room revocation. */
+  ringTerminated?: boolean;
 }
 
 export const DM_KINDS = ["room_invite", "dropin"] as const;

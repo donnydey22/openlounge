@@ -72,7 +72,11 @@ test("MD server: 3 sockets for one user all ring; first accept wins, the others 
   for (const d of devs) await waitFor(() => stateOf(d.box, r.call.id, "active"), 1000);
   assert.ok(Date.now() - t0 < 1000);
   assert.ok((await A.client.req("call:hangup", { callId: r.call.id })).ok);
-  for (const d of devs) await waitFor(() => stateOf(d.box, r.call.id, "ended"));
+  await sleep(150);
+  for (const d of devs) assert.equal(stateOf(d.box, r.call.id, "ended"), undefined);
+  assert.equal((await A.client.req("call:current", {})).call, null);
+  assert.equal((await B.client.req("call:current", {})).call?.id, r.call.id);
+  assert.ok((await B.client.req("call:hangup", { callId: r.call.id })).ok);
   devs[1].c.close();
   devs[2].c.close();
 });
@@ -98,6 +102,7 @@ test("MD server: the same device re-accepting after a reconnect is still allowed
   const d2 = await device(B);
   assert.ok((await d2.c.req("call:accept", { callId: r.call.id })).ok, "reconnected device resumes its call");
   assert.ok((await A.client.req("call:hangup", { callId: r.call.id })).ok);
+  assert.ok((await d2.c.req("call:hangup", { callId: r.call.id })).ok);
   d2.c.close();
 });
 
@@ -120,7 +125,7 @@ test("MD push: 3 tokens per user all receive; a failing token removes only itsel
   assert.deepEqual((await repo.tokensFor("u_b")).map((t) => t.token), [toks.ios]);
 });
 
-test("MD-1 / in-call indicator: the caller's OTHER device and the callee's non-answering device both get call:state active (pill), then ended", async () => {
+test("MD-1 / in-call indicator: other devices get active; one established-call leaver releases only its occupancy", async () => {
   const a2 = await device(A);
   const b2 = await device(B);
   const r = await A.client.req("call:start", { peerId: id(B) });
@@ -130,8 +135,12 @@ test("MD-1 / in-call indicator: the caller's OTHER device and the callee's non-a
   await waitFor(() => stateOf(a2.box, r.call.id, "active"), 1000);
   await waitFor(() => stateOf(b2.box, r.call.id, "active"), 1000);
   assert.ok((await A.client.req("call:hangup", { callId: r.call.id })).ok);
-  await waitFor(() => stateOf(a2.box, r.call.id, "ended"));
-  await waitFor(() => stateOf(b2.box, r.call.id, "ended"));
+  await sleep(150);
+  assert.equal(stateOf(a2.box, r.call.id, "ended"), undefined);
+  assert.equal(stateOf(b2.box, r.call.id, "ended"), undefined);
+  assert.equal((await a2.c.req("call:current", {})).call, null);
+  assert.equal((await b2.c.req("call:current", {})).call?.id, r.call.id);
+  assert.ok((await B.client.req("call:hangup", { callId: r.call.id })).ok);
   a2.c.close();
   b2.c.close();
 });

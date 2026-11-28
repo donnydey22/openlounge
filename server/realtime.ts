@@ -692,7 +692,7 @@ export function registerRealtime(io: WsHub) {
     socket.on("dm:read", ({ peerId, upToMessageId }: { peerId: string; upToMessageId?: string }, ack: AckFn = noop) =>
       authed(ack, (userId) => {
         if (typeof peerId !== "string" || !peerId) return ack({ ok: false, error: "User not found" });
-        const r = store.markDmRead(userId, peerId, upToMessageId);
+        const r = store.markDmRead(userId, peerId, upToMessageId, true);
         // a read receipt proves activity: "last seen" must never be older than the "Seen 10:49" it produced
         const readAt = (r.receipt as { readAt?: number } | null | undefined)?.readAt;
         presence.activity(userId, typeof readAt === "number" ? readAt : Date.now());

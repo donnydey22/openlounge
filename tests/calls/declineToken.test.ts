@@ -190,6 +190,7 @@ test("token can't hang up an answered call; caller-cancelled call → 200 ended"
   assert.equal(d.data.reason, "answered");
   assert.equal((await phaseOf(r.callId)).phase, "active");
   await A.client.req("call:hangup", { callId: r.callId });
+  await D.client.req("call:hangup", { callId: r.callId });
   const r2 = await ring(D);
   await A.client.req("call:hangup", { callId: r2.callId });
   const d2 = await api(app.base, `/api/calls/${r2.callId}/decline`, {}, H(r2.fcm));

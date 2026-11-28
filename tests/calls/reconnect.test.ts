@@ -74,14 +74,16 @@ test("a drop shorter than the grace keeps the call; the other side sees offline 
   await sleep(600);
   const c = await reconnectB();
   B = { ...B, client: c };
+  const resumed = await B.client.req("call:get", { callId });
+  assert.ok(resumed.ok);
+  assert.equal(resumed.media?.provider, "olcall", "full re-sync rejoins the same relay-only media path");
+  assert.equal(resumed.media?.callId, callId);
+  assert.ok(resumed.media?.token, "re-sync returns a fresh olcall credential");
   await waitFor(() => inA.find((e) => e.ev === "call:peer" && e.data.callId === callId && e.data.online === true));
   await sleep(1500); // well past the grace measured from the drop: still live
   const g = await B.client.req("call:get", { callId });
   assert.equal(g.call.phase, "active");
   assert.equal(g.call.offline, undefined);
-  assert.equal(g.media?.provider, "p2p", "re-sync preserves single PC backend");
-  assert.equal(g.media?.callId, callId);
-  assert.equal(g.media?.token, "", "no LiveKit credentials in calling");
   assert.equal((await B.client.req("call:current", {})).call?.id, callId);
   assert.equal(inA.filter((e) => e.ev === "call:state" && e.data.call.id === callId && e.data.call.phase === "ended").length, 0);
   await A.client.req("call:hangup", { callId });
@@ -98,7 +100,7 @@ test("a drop longer than the grace ends the call as completed / connection_lost 
   assert.equal(end.data.by, id(B));
   const off = inA.find((e) => e.ev === "call:peer" && e.data.callId === callId && e.data.online === false)!;
   assert.ok(end.at - off.at >= 1100, `ended ${end.at - off.at}ms after the drop`);
-  const msg = await waitFor(() => inA.find((e) => e.ev === "dm:message" && e.data.call?.id === callId));
+  const msg = await waitFor(() => inA.findLast((e) => e.ev === "dm:message" && e.data.call?.id === callId && e.data.call.outcome === "completed"));
   assert.equal(msg.data.call.outcome, "completed");
   assert.ok(msg.data.call.durationSec >= 1);
   const c = await reconnectB();

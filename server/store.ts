@@ -2083,7 +2083,7 @@ export class Store {
    * unread pointer and stamps readAt on every message from peerId up to there that wasn't seen yet. Returns
    * whether the unread pointer moved, and the read receipt to push to the sender (null if nothing new was seen).
    */
-  markDmRead(userId: string, peerId: string, upToMessageId?: unknown): { changed: boolean; receipt: DmReadReceipt | null } {
+  markDmRead(userId: string, peerId: string, upToMessageId?: unknown, notify = false): { changed: boolean; receipt: DmReadReceipt | null } {
     if (isGroupId(peerId)) return this.groups?.markRead(userId, peerId, upToMessageId) ?? { changed: false, receipt: null };
     let reads = this.dmReads.get(userId);
     if (!reads) this.dmReads.set(userId, (reads = new Map()));
@@ -2107,7 +2107,7 @@ export class Store {
     if (changed) reads.set(peerId, cursor);
     if (changed || receipt) this.scheduleSave();
     if (receipt) this.events?.dmRead?.(receipt);
-    else if (changed) this.events?.dmReadState?.(userId, peerId);
+    else if (changed || notify) this.events?.dmReadState?.(userId, peerId);
     return { changed, receipt };
   }
 
@@ -2205,7 +2205,7 @@ export class Store {
       // a message carrying readAt was seen (or born read: answered / declined call entries) and never counts,
       // so the server total, the inbox row and every push badge agree on call entries too
       let unread = 0;
-      if (!peer.deleted) for (let i = mine.length - 1; i >= 0 && mine[i].createdAt > read; i--) if (mine[i].toId === userId && !mine[i].readAt) unread++;
+      if (!peer.deleted) for (let i = mine.length - 1; i >= 0; i--) if (mine[i].toId === userId && !mine[i].readAt && (mine[i].createdAt > read || mine[i].kind === "call")) unread++;
       out.push({ peer, lastMessage: mine[mine.length - 1], unread, ...(pref?.pinnedAt ? { pinnedAt: pref.pinnedAt } : {}) });
     }
     // pinned chats first (most recently pinned on top), then by last message
@@ -2402,7 +2402,7 @@ export class Store {
     const kindWord = meta.video ? "video call" : "audio call";
     const icon = meta.video ? "📹" : "📞";
     const dur = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
-    const text = meta.roomRevoked ? `${icon} Open Lounge call link revoked`
+    const text = meta.roomRevoked && !meta.ringTerminated ? `${icon} Open Lounge call link revoked`
       : meta.outcome === "pending" ? `${icon} Open Lounge call · Join`
       : meta.outcome === "completed" ? `${icon} ${meta.video ? "Video" : "Audio"} call · ${dur(meta.durationSec)}`
       : meta.outcome === "declined" ? `${icon} Declined ${kindWord}`

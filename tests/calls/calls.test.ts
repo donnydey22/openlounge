@@ -32,7 +32,7 @@ async function waitFor<T>(fn: () => T | undefined | null | false, ms = 4000): Pr
   }
 }
 const stateOf = (box: Ev[], callId: string, phase: string) => box.find((e) => e.ev === "call:state" && e.data.call.id === callId && e.data.call.phase === phase);
-const callMsg = (box: Ev[], callId: string) => box.find((e) => e.ev === "dm:message" && e.data.kind === "call" && e.data.call?.id === callId)?.data;
+const callMsg = (box: Ev[], callId: string) => box.findLast((e) => e.ev === "dm:message" && e.data.kind === "call" && e.data.call?.id === callId)?.data;
 const jwt = (t: string) => JSON.parse(Buffer.from(t.split(".")[1], "base64url").toString());
 let inA: Ev[], inB: Ev[], inC: Ev[];
 
@@ -66,7 +66,7 @@ test("cold calls from strangers are refused; a reply or follow-back unlocks call
   assert.equal(self.reason, "self");
 });
 
-test("ring → ack → accept → hang up: P2P media only after callee consent, states fan out, service message with duration", async () => {
+test("ring → ack → accept → hang up: olcall media only after callee consent, states fan out, service message with duration", async () => {
   const t0 = Date.now();
   const r = await A.client.req("call:start", { peerId: id(B) });
   assert.ok(r.ok, JSON.stringify(r));
@@ -74,11 +74,11 @@ test("ring → ack → accept → hang up: P2P media only after callee consent, 
   assert.equal(call.phase, "calling");
   assert.equal(call.caller.name, "Donny");
   assert.equal(call.callee.name, "Bea");
-  assert.ok(call.expiresAt - call.createdAt === 1500);
+  assert.equal(call.expiresAt - call.invitationStartedAt, 1500, "the invitation expires; the durable room does not");
   // caller media ready before the callee even answers
-  assert.equal(r.media.provider, "p2p");
-  assert.equal(r.media.url, "rtc");
-  assert.equal(r.media.token, "");
+  assert.equal(r.media.provider, "olcall");
+  assert.equal(r.media.url, process.env.OLCALL_URL);
+  assert.ok(r.media.token, "caller receives an olcall join token");
   assert.equal(r.media.callId, call.id);
   // callee gets the ring with its own token already in hand
   const inc = await waitFor(() => inB.find((e) => e.ev === "call:incoming" && e.data.call.id === call.id));
@@ -93,7 +93,8 @@ test("ring → ack → accept → hang up: P2P media only after callee consent, 
   const acc = await B.client.req("call:accept", { callId: call.id });
   assert.ok(acc.ok);
   assert.equal(acc.call.phase, "active");
-  assert.equal(acc.media.provider, "p2p");
+  assert.equal(acc.media.provider, "olcall");
+  assert.ok(acc.media.token, "Accept returns the callee's olcall join token");
   assert.equal(acc.media.callId, call.id);
   await waitFor(() => stateOf(inA, call.id, "active"));
   // busy while in a call: D… needs a relationship first
@@ -110,10 +111,12 @@ test("ring → ack → accept → hang up: P2P media only after callee consent, 
   assert.ok((await B.client.req("call:metric", { callId: call.id, acceptToAudioMs: 640 })).ok);
   await sleep(1100);
   assert.ok((await B.client.req("call:hangup", { callId: call.id })).ok);
-  const endA = await waitFor(() => stateOf(inA, call.id, "ended"));
-  assert.equal(endA.data.call.outcome, "completed");
-  assert.equal(endA.data.by, id(B));
-  const m = await waitFor(() => callMsg(inB, call.id));
+  await sleep(150);
+  assert.equal(stateOf(inA, call.id, "ended"), undefined, "one established-call leaver does not end the durable room");
+  assert.equal((await B.client.req("call:current", {})).call, null);
+  assert.equal((await A.client.req("call:current", {})).call?.id, call.id);
+  assert.ok((await A.client.req("call:hangup", { callId: call.id })).ok);
+  const m = await waitFor(() => { const x=callMsg(inB,call.id);return x?.call.outcome==="completed"?x:undefined; });
   assert.equal(m.fromId, id(A));
   assert.equal(m.call.outcome, "completed");
   assert.equal(m.call.video, true, "upgraded call is logged as a video call");
@@ -126,9 +129,10 @@ test("ring → ack → accept → hang up: P2P media only after callee consent, 
   assert.equal(rows[0]?.kind, "call");
   assert.equal(rows[0]?.room_id, `call-${call.id}`);
   assert.equal(rows[0]?.call.outcome, "completed");
-  // ended call is queryable for a while (deep link → "Call ended")
+  // The durable room remains directly queryable after both occupants leave; no ended-session media is retained.
   const g = await A.client.req("call:get", { callId: call.id });
-  assert.equal(g.call.phase, "ended");
+  assert.equal(g.call.id, call.id);
+  assert.equal(g.call.phase, "calling");
   assert.equal(g.media, null);
   // D's busy attempt left A a missed call
   await waitFor(() => inA.find((e) => e.ev === "dm:message" && e.data.kind === "call" && e.data.call.outcome === "busy"));
@@ -186,7 +190,10 @@ test("callee on two devices: both ring; answering on one moves both to active", 
   const cur = await B.client.req("call:current", {});
   assert.equal(cur.call.id, r.call.id);
   assert.ok((await A.client.req("call:hangup", { callId: r.call.id })).ok);
-  await waitFor(() => stateOf(inB, r.call.id, "ended"));
+  await sleep(150);
+  assert.equal(stateOf(inB, r.call.id, "ended"), undefined, "the remaining occupant keeps the durable room");
+  assert.equal((await B.client.req("call:current", {})).call?.id, r.call.id);
+  assert.ok((await B.client.req("call:hangup", { callId: r.call.id })).ok);
   c2.close();
 });
 
@@ -234,9 +241,11 @@ test("a live call blocks joining an audio room", async () => {
   await B.client.req("dm:send", { to: id(C), text: "we're good again" });
   const r = await C.client.req("call:start", { peerId: id(B) });
   assert.ok(r.ok, JSON.stringify(r));
+  assert.ok((await B.client.req("call:accept", { callId: r.call.id })).ok);
   const c = await B.client.req("room:create", { title: "x" });
   const j = await B.client.req("room:join", { roomId: c.roomId });
   assert.equal(j.ok, false);
   assert.match(j.error, /Hang up/);
   await C.client.req("call:hangup", { callId: r.call.id });
+  await B.client.req("call:hangup", { callId: r.call.id });
 });

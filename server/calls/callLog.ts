@@ -171,7 +171,7 @@ export class CallLogStore {
   private pool: pg.Pool | null = null;
   private ready: Promise<boolean> | null = null;
   private lastPrune = 0;
-  private draining = false;
+  private draining: Promise<void> | null = null;
   readonly dir: string;
   constructor(private opts: { databaseUrl?: string | null; dir?: string; now?: () => number } = {}) {
     this.dir = opts.dir ?? process.env.CALL_LOG_DIR ?? path.join(path.resolve(process.env.DATA_DIR || path.join(process.cwd(), "data")), "call-log");
@@ -233,19 +233,22 @@ export class CallLogStore {
   }
   /** Postgres is back: move spooled events in (idempotent by event_id), then remove the spool files. */
   async drainSpool() {
-    if (!this.pool || this.draining) return;
+    if (!this.pool) return;
+    if (this.draining) return this.draining;
     const files = this.spoolFiles();
     if (!files.length) return;
-    this.draining = true;
-    try {
-      for (const f of files) {
-        const p = path.join(this.dir, f);
-        const evs: CallLogEvent[] = [];
-        for (const l of fs.readFileSync(p, "utf8").split("\n")) if (l.trim()) try { evs.push(JSON.parse(l)); } catch { /* torn */ }
-        for (let i = 0; i < evs.length; i += 200) await this.insert(evs.slice(i, i + 200));
-        fs.renameSync(p, p + ".drained");
-      }
-    } catch { /* retry next time */ } finally { this.draining = false; }
+    this.draining = (async () => {
+      try {
+        for (const f of files) {
+          const p = path.join(this.dir, f);
+          const evs: CallLogEvent[] = [];
+          for (const l of fs.readFileSync(p, "utf8").split("\n")) if (l.trim()) try { evs.push(JSON.parse(l)); } catch { /* torn */ }
+          for (let i = 0; i < evs.length; i += 200) await this.insert(evs.slice(i, i + 200));
+          fs.renameSync(p, p + ".drained");
+        }
+      } catch { /* retry next time */ }
+    })();
+    try { await this.draining; } finally { this.draining = null; }
   }
 
   async maybePrune(force = false) {

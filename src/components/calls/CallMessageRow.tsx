@@ -10,7 +10,7 @@ import { fmt } from "@/lib/calls/engine";
 
 export function callLabel(meta: CallMeta, mine: boolean): { title: string; detail: string | null; missed: boolean; outgoing: boolean } {
   const d = meta.durationSec ? fmt(meta.durationSec) : null;
-  if (meta.roomRevoked) return { title: "Open Lounge call", detail: "Link revoked", missed: false, outgoing: mine };
+  if (meta.roomRevoked && !meta.ringTerminated) return { title: "Open Lounge call", detail: "Link revoked", missed: false, outgoing: mine };
   if (meta.outcome === "pending") return { title: "Open Lounge call", detail: "Join", missed: false, outgoing: mine };
   if (mine) {
     switch (meta.outcome) {

@@ -49,6 +49,7 @@ async function answeredCall(video: boolean) {
   assert.ok((await B.client.req("call:accept", { callId: r.call.id })).ok);
   await sleep(50);
   assert.ok((await A.client.req("call:hangup", { callId: r.call.id })).ok);
+  assert.ok((await B.client.req("call:hangup", { callId: r.call.id })).ok);
   await sleep(150);
 }
 
