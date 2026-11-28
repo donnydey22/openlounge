@@ -72,28 +72,25 @@ test("live call: re-dial (double tap / second tab) still hands back the same cal
   assert.ok((await B.client.req("call:hangup", { callId })).ok);
 });
 
-test("callee's page gone, back on a fresh page: caller re-dial within the grace ends the stale session and rings fresh", async () => {
+test("callee's page gone, back on a fresh page: caller re-dial within grace preserves both legs and the invitation", async () => {
   const callId = await activeCall();
   const oldInvitation = (await A.client.req("call:get", { callId })).call.invitationId;
   B.client.close();
   await sleep(150);
-  const b2 = await reconnect(B); // fresh page: connected, but not in the call
-  const inB2 = inbox(b2.ws);
+  const b2 = await reconnect(B); // fresh page: connected, with its room occupancy still inside reconnect grace
   const r = await A.client.req("call:start", { peerId: id(B) });
   assert.ok(r.ok, JSON.stringify(r));
   assert.equal(r.call.id, callId, "the pair keeps its durable room id");
-  assert.notEqual(r.call.invitationId, oldInvitation, "a fresh invitation overlays the same room");
-  assert.notEqual(r.call.phase, "active");
-  const ring = await waitFor(() => inB2.find((e) => e.ev === "call:incoming" && e.data.call.id === r.call.id));
-  assert.equal(ring.data.call.invitationId, r.call.invitationId, "the fresh page gets the fresh invitation");
-  assert.equal((await b2.req("call:current", {})).call, null, "stale callee occupancy was released");
-  assert.ok((await b2.req("call:accept", { callId: r.call.id })).ok);
+  assert.equal(r.call.invitationId, oldInvitation, "re-dial does not replace a live session's invitation");
+  assert.equal(r.call.phase, "active");
+  assert.equal((await b2.req("call:current", {})).call.id, callId, "callee occupancy survives within grace");
+  assert.ok((await b2.req("call:get", { callId: r.call.id })).ok);
   assert.ok((await A.client.req("call:hangup", { callId: r.call.id })).ok);
   assert.ok((await b2.req("call:hangup", { callId: r.call.id })).ok);
   B = { ...B, client: b2 } as L;
 });
 
-test("callee's page gone and not back: re-dial rings fresh (no 'reconnecting' stuck state)", async () => {
+test("callee's page gone and not back: caller re-dial never tears down the remaining link session", async () => {
   const callId = await activeCall();
   const oldInvitation = (await A.client.req("call:get", { callId })).call.invitationId;
   B.client.close();
@@ -101,11 +98,12 @@ test("callee's page gone and not back: re-dial rings fresh (no 'reconnecting' st
   const r = await A.client.req("call:start", { peerId: id(B) });
   assert.ok(r.ok, JSON.stringify(r));
   assert.equal(r.call.id, callId);
-  assert.notEqual(r.call.invitationId, oldInvitation);
-  assert.notEqual(r.call.phase, "active");
+  assert.equal(r.call.invitationId, oldInvitation);
+  assert.equal(r.call.phase, "active");
   assert.equal((await A.client.req("call:get", { callId })).call.invitationId, r.call.invitationId);
   assert.ok((await A.client.req("call:hangup", { callId: r.call.id })).ok);
   B = { ...B, client: await reconnect(B) } as L;
+  assert.ok((await B.client.req("call:hangup", { callId })).ok);
 });
 
 test("callee re-synced on a new page (call:get) is live again: re-dial hands back the same call", async () => {

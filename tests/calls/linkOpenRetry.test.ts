@@ -2,6 +2,7 @@
 // opening the URL is the Accept gesture, with no link-level prejoin or second ringing gate.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { CallEngine } from "../../src/lib/calls/engine";
 
 const LINK = { id: "L1", callerId: "u_a", calleeId: "u_b", phase: "calling", video: true, link: { expiresAt: 0 }, caller: { name: "Sam" }, callee: { name: "Jordan" } };
@@ -35,13 +36,13 @@ test("a failed direct join preserves a useful error and a later open retries the
   const e = engine((ev) => {
     if (ev === "call:get") return Promise.resolve({ ok: true, call: LINK });
     if (ev === "call:join") return ++joins === 1
-      ? Promise.resolve({ ok: false, error: "Couldn't open the call room. Try again." })
+      ? Promise.resolve({ ok: false, error: "Call room unavailable" })
       : Promise.resolve({ ok: true, call: LINK, media: MEDIA });
     return Promise.resolve({ ok: true });
   });
   const failed = await e.openFromLink("L1", false);
-  assert.equal(failed.ended, true); assert.equal(failed.error, "Couldn't open the call room. Try again.");
-  assert.equal(e.s.ui, null); assert.equal(e.s.error, "Couldn't open the call room. Try again.");
+  assert.equal(failed.ended, true); assert.equal(failed.error, "Call room unavailable");
+  assert.equal(e.s.ui, null); assert.equal(e.s.error, "Call room unavailable");
   const retried = await e.openFromLink("L1", false);
   assert.deepEqual(retried, { peerId: "u_a", ended: false });
   assert.equal(joins, 2); assert.equal(e.s.ui, "connecting");
@@ -121,4 +122,14 @@ test("a retried resume answering 'no call' cannot end direct link entry", async 
   await e.resume(1); // stale retry hears "no call" while the tapped link owns the UI
   await opening;
   assert.equal(e.s.ui, "connecting"); assert.equal(e.s.call.id, "L1");
+});
+
+
+test("Call ended no longer hides Try again for a non-revoked link", () => {
+  const page = readFileSync("src/app/call/[id]/page.tsx", "utf8");
+  assert.match(page, /\!\/revoked\/i\.test\(failure\)/);
+  assert.doesNotMatch(page, /revoked\|ended\|isn't available/);
+  assert.equal(/revoked/i.test("Call ended"), false);
+  assert.equal(/revoked/i.test("This call isn't available"), false);
+  assert.equal(/revoked/i.test("This call link was revoked"), true);
 });

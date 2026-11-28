@@ -105,6 +105,8 @@ export async function handleTokenDecline(req: IncomingMessage, res: ServerRespon
   if (!s) return json(res, 503, { ok: false, error: "Unavailable" }), true;
   const c = s.peek(callId, v.userId);
   if (!c) return fail(404, "unknown"); // unknown/purged call, or the token's user isn't in it
+  // Link resolution is capability-based, but session-less Decline remains pair-only and does not reveal the room to outsiders.
+  if (v.userId!==c.callerId&&v.userId!==c.calleeId) return fail(404, "unknown");
   if (c.inviteeId ? c.inviteeId!==v.userId : c.calleeId !== v.userId) return fail(403, "wrong_user");
   if (v.invitationId&&c.invitationId!==v.invitationId)return fail(409,"wrong_invitation");
   if (c.invitationOutcome === "completed" || (!c.link && c.phase === "active")) return fail(409, "answered");

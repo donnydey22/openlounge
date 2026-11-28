@@ -68,6 +68,10 @@ export class NativeMediaSession {
       onState(state: "connected" | "disconnected" | "failed"): void;
       /** app-owned remote camera availability only; the native MediaStream never crosses this bridge */
       onRemoteVideo?(on: boolean): void;
+      /** The app-owned renderer decoded its first remote video frame. */
+      onRemoteFrame?(): void;
+      onPeer?(present: boolean, left: boolean): void;
+      onEarlyClose?(reason: string): void;
       onCameraUnavailable?(): void;
       log?(ev: string, d?: Record<string, unknown>): void;
     },
@@ -76,11 +80,16 @@ export class NativeMediaSession {
 
   private readonly onNativeEvent = (e: Event) => {
     if (this.closed) return;
-    const d = (e as CustomEvent<{ state?: string; callId?: string; on?: boolean }>).detail;
+    const d = (e as CustomEvent<{ state?: string; callId?: string; on?: boolean; online?: boolean; left?: boolean; reason?: string }>).detail;
     const s = d?.state;
+    if (typeof d?.callId === "string" && d.callId !== this.opts.callId) return;
     if (s === "camera-unavailable") this.opts.onCameraUnavailable?.();
+    else if (s === "peer") this.opts.onPeer?.(d.online === true, d.left === true);
+    else if (s === "early-close") this.opts.onEarlyClose?.(d.reason ?? "ws-closed-before-media");
     else if (s === "remote-video") {
       if (typeof d?.callId === "string" && d.callId === this.opts.callId) this.opts.onRemoteVideo?.(d.on === true);
+    } else if (s === "remote-frame") {
+      if (typeof d?.callId === "string" && d.callId === this.opts.callId) this.opts.onRemoteFrame?.();
     } else if (s === "connected" || s === "disconnected" || s === "failed") this.opts.onState(s);
   };
 

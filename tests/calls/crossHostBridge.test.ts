@@ -64,10 +64,10 @@ test("direct calls enforce policy, ignore forged actors, and issue caller-scoped
  assert.equal(started.call.callerId,actor(A));assert.equal(started.call.calleeId,actor(B));assert.equal(started.media.provider,"olcall");
  assert.deepEqual(claims(started.media.token),{callId:started.call.id,userId:actor(A),role:"caller",exp:started.media.expiresAt,link:true});
 });
-test("outsider denial, first-answer wins, and room exclusion remain authoritative with olcall",async()=>{
+test("holder resolution, first-answer wins, and room exclusion remain authoritative with olcall",async()=>{
  const callId=started.call.id;
  assert.equal((await C.client.req("call:accept",{callId,userId:actor(B)})).ok,false);
- assert.equal((await C.client.req("call:get",{callId})).ok,false);
+ const holder=await C.client.req("call:get",{callId});assert.equal(holder.ok,true);assert.equal(holder.media,null);
  assert.equal((await B.client.req("call:accept",{callId})).ok,true);
  const second=await B2.client.req("call:accept",{callId});assert.equal(second.ok,false);assert.equal(second.reason,"answered_elsewhere");
  const {calls}=await import("../../server/calls");assert.equal(calls()!.isBusy(actor(A)),true);
@@ -87,10 +87,10 @@ test("established leaving releases occupancy and repeated lifecycle updates reta
  assert.equal(store.callHistory(actor(A)).calls.filter(m=>m.call?.id===started.call.id).length,1);
  assert.equal((await A.client.req("rc:keys:fetch",{callId:started.call.id})).reason,"p2p_removed");
 });
-test("room/call exclusion is atomic and durable pair metadata survives a primary-store reload",async()=>{
+test("self-room exclusion is atomic, peer busy does not block link admission, and pair metadata survives reload",async()=>{
  const room=await B.client.req("room:create",{title:"Call admission fixture"});assert.equal(room.ok,true);
  assert.equal((await B.client.req("room:join",{roomId:room.roomId})).ok,true);
- assert.equal((await A.client.req("call:start",{peerId:actor(B)})).ok,false);
+ const whilePeerBusy=await A.client.req("call:start",{peerId:actor(B)});assert.equal(whilePeerBusy.ok,true,JSON.stringify(whilePeerBusy));assert.equal(whilePeerBusy.call.link,true);await A.client.req("call:hangup",{callId:whilePeerBusy.call.id});
  await B.client.req("room:leave",{roomId:room.roomId});
  const r=await A.client.req("call:start",{peerId:actor(B)});assert.equal(r.ok,true,JSON.stringify(r));
  const {store}=await import("../../server/store");await store.flush(true);
@@ -104,14 +104,14 @@ test("native HTTP get and single-use token decline preserve participant/callee/a
  const r=await A.client.req("call:start",{peerId:actor(B)});assert.equal(r.ok,true,JSON.stringify(r));
  const path=`/api/calls/${r.call.id}/decline`;
  const get=await api(app.base,`/api/calls/${r.call.id}`,undefined,{token:A.res.access??A.res.token??A.res.refresh});assert.equal(get.status,200);assert.equal(get.data.call.callerId,actor(A));assert.equal(get.data.media,undefined);
- const outsider=await api(app.base,`/api/calls/${r.call.id}`,undefined,{token:C.res.access??C.res.token??C.res.refresh});assert.equal(outsider.status,404);
- assert.equal((await api(app.base,path,{},H(declineTokens().mint(r.call.id,actor(A),r.call.expiresAt)))).status,403);
- assert.equal((await api(app.base,path,{},H(declineTokens().mint(r.call.id,actor(C),r.call.expiresAt)))).status,404);
- const valid=declineTokens().mint(r.call.id,actor(B),r.call.expiresAt);
+ const outsider=await api(app.base,`/api/calls/${r.call.id}`,undefined,{token:C.res.access??C.res.token??C.res.refresh});assert.equal(outsider.status,200);assert.equal(outsider.data.call.id,r.call.id);assert.equal(outsider.data.media,undefined);
+ assert.equal((await api(app.base,path,{},H(declineTokens().mint(r.call.id,actor(A),r.call.expiresAt,r.call.invitationId)))).status,403);
+ assert.equal((await api(app.base,path,{},H(declineTokens().mint(r.call.id,actor(C),r.call.expiresAt,r.call.invitationId)))).status,404);
+ const valid=declineTokens().mint(r.call.id,actor(B),r.call.expiresAt,r.call.invitationId);
  assert.equal((await api(app.base,path,{},H(valid))).status,200);
  assert.equal((await api(app.base,path,{},H(valid))).status,409);
  const next=await A.client.req("call:start",{peerId:actor(B)});assert.equal(next.ok,true,JSON.stringify(next));assert.equal((await B.client.req("call:accept",{callId:next.call.id})).ok,true);
- const token=declineTokens().mint(next.call.id,actor(B),next.call.expiresAt);
+ const token=declineTokens().mint(next.call.id,actor(B),next.call.expiresAt,next.call.invitationId);
  assert.equal((await api(app.base,`/api/calls/${next.call.id}/decline`,{},H(token))).status,409);
  await A.client.req("call:hangup",{callId:next.call.id});await B.client.req("call:hangup",{callId:next.call.id});
 });

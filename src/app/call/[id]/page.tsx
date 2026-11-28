@@ -7,16 +7,20 @@ import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { Loader2, PhoneOff } from "lucide-react";
 import { useApp } from "@/components/AppProvider";
 import { callEngine } from "@/lib/calls/engine";
+import { CallLinkLanding } from "@/components/calls/CallLinkLanding";
 
 export default function CallLinkPage() {
   const { id } = useParams<{ id: string }>();
   const q = useSearchParams();
   const router = useRouter();
-  const { connected, me } = useApp();
+  const { connected, me, status } = useApp();
   const [failure, setFailure] = useState<string | null>(null);
+  const [android, setAndroid] = useState(false);
   const [peerId, setPeerId] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
   const done = useRef(false);
+
+  useEffect(() => { setAndroid(/Android/i.test(navigator.userAgent)); }, []);
 
   useEffect(() => {
     if (done.current || !connected || !me || !id) return;
@@ -30,13 +34,22 @@ export default function CallLinkPage() {
     });
   }, [connected, me, id, q, router, attempt]);
 
+  if (status === "signedOut") {
+    const callId = String(id);
+    const signIn = () => {
+      const params = new URLSearchParams(q.toString()); params.set("signin", "1");
+      router.replace(`/call/${callId}?${params.toString()}`);
+    };
+    return <CallLinkLanding callId={callId} android={android} onSignIn={signIn} />;
+  }
+
   return (
     <div className="flex h-full min-h-[60dvh] flex-col items-center justify-center gap-3 text-zinc-400">
       {failure ? (
         <>
           <PhoneOff className="h-8 w-8" />
           <div className="max-w-xs text-center text-sm">{failure}</div>
-          {!/revoked|ended|isn't available/i.test(failure) && (
+          {!/revoked/i.test(failure) && (
             <button type="button" className="rounded-full bg-emerald-500 px-4 py-2 text-sm font-semibold text-on-accent" onClick={() => { setFailure(null); setAttempt((n) => n + 1); }}>
               Try again
             </button>

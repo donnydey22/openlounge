@@ -41,6 +41,7 @@ import { RoomCardRow, RoomLinkCards } from "../rooms/RoomJoinCard";
 import { DmRoomActions } from "../rooms/DmRoomActions";
 import { CallMessageRow } from "../calls/CallMessageRow";
 import { callEngine } from "@/lib/calls/engine";
+import { copyText as copyNativeText, shareLink } from "@/lib/native";
 import type { CallInfo } from "@/lib/types";
 import { DropInBanner } from "../rooms/DropInBanner";
 import { ForwardSheet } from "./ForwardSheet";
@@ -1461,26 +1462,24 @@ export function DmThread({
     for (let i = (messages?.length ?? 0) - 1; i >= 0; i--) if (messages![i].kind === "dropin" && messages![i].roomId) return messages![i].roomId!;
     return null;
   }, [messages]);
-  // All three creation entry points share ONE in-flight operation. The server atomically resolves the durable pair
-  // room and posts/updates its canonical call bubble before this client enters with camera + microphone on.
+  // Header and middle entry share ONE in-flight resolved-room operation. Only the header video icon supplies ring
+  // intent; middle, bubble and URL entry join the same durable room silently. Bottom Create Link remains resolve-only.
   const canCall = !!peer && !isGroup && !peer.isBot && !peer.deleted && !iBlocked && !hiddenPeer;
   const roomFlow = useRef<Promise<boolean> | null>(null);
   const resolvedRoomUrl = useRef<string | null>(null);
   const [callBusy, setCallBusy] = useState(false);
-  const openPairRoom = useCallback((): Promise<boolean> => {
+  const openPairRoom = useCallback((ring: boolean): Promise<boolean> => {
     if (roomFlow.current) return roomFlow.current;
     if (!peer) return Promise.resolve(false);
     setCallBusy(true);
     const flow = (async () => {
       try {
-        const r = await request<{ url: string; call?: CallInfo }>("call:link", { peerId: peer.id });
-        if (!r.call?.link) throw new Error("Couldn't resolve the call room");
-        resolvedRoomUrl.current = r.url;
-        // Await the authoritative join (including relay registration/Accept), not merely the optimistic UI transition.
-        return await callEngine.joinCreatedLink(r.call);
-      } catch {
-        toast("Couldn't open the call room. Try again.");
-        return false;
+        // get-or-create and ring intent stay together through transient retries. A revoked/expired room is resolved
+        // again, never surfaced as the former generic room toast. Native shells contribute their actual online state.
+        const result = await callEngine.openPeerLink(peer.id, ring);
+        if (result.ok) resolvedRoomUrl.current = result.url;
+        else if (result.offline) toast("You're offline");
+        return result.ok;
       } finally {
         roomFlow.current = null;
         setCallBusy(false);
@@ -1488,24 +1487,29 @@ export function DmThread({
     })();
     roomFlow.current = flow;
     return flow;
-  }, [peer, request, toast]);
-  const callPeer = useCallback((_video: boolean) => { void openPairRoom(); }, [openPairRoom]);
-  const startLinkCall = useCallback(async () => { await openPairRoom(); }, [openPairRoom]);
+  }, [peer, toast]);
+  const callPeer = useCallback((_video: boolean) => { void openPairRoom(true); }, [openPairRoom]);
+  const startLinkCall = useCallback(async () => { await openPairRoom(false); }, [openPairRoom]);
   const createCallLink = useCallback(async () => {
-    const opened = await openPairRoom();
-    if (!opened) return;
-    // Sharing is secondary and happens only after resolve + server bubble + successful room entry. No share detour
-    // stands between the other entry points and the live room.
-    const url = resolvedRoomUrl.current;
-    if (!url) return;
-    if (navigator.share) await navigator.share({ url }).catch(() => undefined);
-    else { await navigator.clipboard.writeText(url); toast("Link copied"); }
-  }, [openPairRoom, toast]);
-  const openCallBubble = useCallback((video: boolean, url?: string) => {
-    if (!url) return callPeer(video);
+    if (!peer) return;
+    setCallBusy(true);
+    try {
+      // Resolve and post the canonical bubble only. This action never joins, rings, or opens camera/microphone.
+      const r = await request<{ url: string; call?: CallInfo }>("call:link", { peerId: peer.id, join: false });
+      if (!r.call?.link || !r.url) throw new Error("link");
+      resolvedRoomUrl.current = r.url;
+      await copyNativeText(r.url);
+      toast("Link copied");
+      await shareLink("Join my Open Lounge call", r.url);
+    } catch {
+      toast("Couldn't create the link. Try again.");
+    } finally { setCallBusy(false); }
+  }, [peer, request, toast]);
+  const openCallBubble = useCallback((_video: boolean, url?: string) => {
+    if (!url) { void openPairRoom(false); return; }
     const id = url.split("/").filter(Boolean).pop();
     if (id) void callEngine.openFromLink(id, false);
-  }, [callPeer]);
+  }, [openPairRoom]);
   const autoCalled = useRef(false);
   useEffect(() => {
     if (!canCall || autoCalled.current || typeof window === "undefined" || !connected) return;
@@ -1515,8 +1519,8 @@ export function DmThread({
     autoCalled.current = true;
     u.searchParams.delete("call");
     window.history.replaceState(window.history.state, "", u.pathname + u.search + u.hash);
-    callPeer(true); // ?call=audio from an old missed-call push rings the one door too (t6093u)
-  }, [canCall, connected, callPeer]);
+    void openPairRoom(false); // missed-call/deep-link entry opens the durable room without ringing
+  }, [canCall, connected, openPairRoom]);
   const onCardSent = useCallback((m: DirectMessage) => {
     stickToBottom.current = true;
     smoothNext.current = true;

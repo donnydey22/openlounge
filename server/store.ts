@@ -2414,9 +2414,10 @@ export class Store {
     const previousInvitation=existing.call?.invitationId;const previousOutcome=existing.call?.outcome;
     existing.text=text;existing.call={...meta};existing.roomId=`call-${meta.id}`;
     // The same bubble transitions pending -> missed: that terminal transition, not a new invitation id, makes it
-    // unread. Repeated updates stay unread; a later answered/declined/pending lifecycle is not an unread missed call.
+    // unread. Repeated updates stay unread. Later pre-read activity adds no unread count and must not erase an
+    // earlier missed invitation that the recipient has not read yet.
     if(missed){if(previousInvitation!==meta.invitationId||previousOutcome!==meta.outcome)existing.readAt=null;}
-    else existing.readAt=Date.now();
+    else if(existing.readAt!==null)existing.readAt=Date.now();
     this.scheduleSave();this.events?.dmMessage(existing);return existing;
   }
 

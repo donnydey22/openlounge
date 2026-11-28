@@ -16,6 +16,7 @@ import { baoTone } from "@/lib/calls/baoTone";
 import { AudioRouteButton, RouteNotice } from "./AudioRouteButton";
 import { LinkRoom } from "./LinkRoom";
 import { LinkJoin } from "./LinkJoin";
+import { CallStageStatus, statusText } from "./stageStatus";
 import css from "./calls.module.css";
 
 /** iPhone app video: show the local self-view this long after connect when the other side has no camera. */
@@ -45,18 +46,6 @@ function useTicker(on: boolean) {
 function peerOf(s: CallSnapshot) {
   const c = s.call!;
   return s.role === "caller" ? c.callee : c.caller;
-}
-
-function statusText(s: CallSnapshot) {
-  const c = s.call!;
-  if (s.ui === "ended") return s.endedText ?? "Call ended";
-  // reconnecting mid-call: the timer keeps running (banner says "Reconnecting…"); before connect, say it here
-  if (s.reconnecting && !s.connectedAt) return "Reconnecting…";
-  if (s.ui === "incoming") return "Open Lounge video call";
-  // the caller is already in the live room with their camera (t6093u): "Ringing <first name>…" until they answer
-  if (s.ui === "outgoing") return `Ringing ${(peerOf(s).name || "").split(" ")[0]}…`;
-  if (s.ui === "connecting") return "Connecting…";
-  return s.connectedAt ? fmt(Math.max(0, Math.round((Date.now() - s.connectedAt) / 1000))) : "Connecting…";
 }
 
 function Bars({ q }: { q: CallSnapshot["quality"] }) {
@@ -115,10 +104,12 @@ function Curtain({ s, fading, onGone }: { s: CallSnapshot; fading: boolean; onGo
 }
 
 /** Self-view: draggable, snaps to the nearest corner, tap swaps big/small. */
-function Pip({ which, onSwap, mirrored, tileRef, onTileChanged }: { which: "local" | "remote"; onSwap: () => void; mirrored: boolean; tileRef?: React.MutableRefObject<HTMLDivElement | null>; onTileChanged?: () => void }) {
+function Pip({ which, onSwap, mirrored, tileRef, onTileChanged, onFirstFrame }: { which: "local" | "remote"; onSwap: () => void; mirrored: boolean; tileRef?: React.MutableRefObject<HTMLDivElement | null>; onTileChanged?: () => void; onFirstFrame?: () => void }) {
   const ref = useRef<HTMLDivElement>(null);
   const vid = useRef<HTMLVideoElement>(null);
   const hold = useRef<HTMLCanvasElement>(null);
+  const firstFrame = useRef(onFirstFrame);
+  firstFrame.current = onFirstFrame;
   const [aspectRatio, setAspectRatio] = useState(16 / 9);
   const [corner, setCorner] = useState<"tl" | "tr" | "bl" | "br">("tr");
   const [drag, setDrag] = useState<{ x: number; y: number } | null>(null);
@@ -133,13 +124,21 @@ function Pip({ which, onSwap, mirrored, tileRef, onTileChanged }: { which: "loca
       // Never force a phone frame into the viewport's aspect ratio: use the decoded feed's native geometry.
       if (width > 0 && height > 0) setAspectRatio(width / height);
     };
+    const ready = () => {
+      if (el && el.videoWidth > 0 && el.readyState >= 2) firstFrame.current?.();
+    };
     el?.addEventListener("loadedmetadata", syncAspect);
     el?.addEventListener("resize", syncAspect);
+    el?.addEventListener("loadeddata", ready);
+    el?.addEventListener("playing", ready);
     window.addEventListener("resize", syncAspect);
     syncAspect();
+    ready();
     return () => {
       el?.removeEventListener("loadedmetadata", syncAspect);
       el?.removeEventListener("resize", syncAspect);
+      el?.removeEventListener("loadeddata", ready);
+      el?.removeEventListener("playing", ready);
       window.removeEventListener("resize", syncAspect);
       release();
       callEngine.attachVideo(which, null);
@@ -436,7 +435,7 @@ export function CallOverlay() {
   }, [waitNative]);
   // Meet-style (t6093u): the big tile is the other person's video; with their camera off it is their avatar (the
   // pre-video screen) and your camera stays a PiP. iPhone app-owned video keeps its layout record contract.
-  const video = s.nativeVideo ? active && (s.remoteCam || s.camOn) && (s.remoteCam || nativeGrace) : active && s.remoteCam;
+  const video = s.nativeVideo ? active && (s.remoteCam || s.camOn) && (s.remoteCam || nativeGrace) : active && s.remoteCam && (!s.call?.link || s.peerPresent);
   // your own camera as a PiP from the first tap of a video ring (Ringing <name>…) and whenever their camera is off
   const selfPip = !s.nativeVideo && (active || s.ui === "outgoing") && s.camOn && !s.remoteCam;
   // Ringing → video crossfade: "on" (curtain over the stage) → "fading" (first frame painted) → "off".
@@ -450,11 +449,13 @@ export function CallOverlay() {
   useEffect(() => {
     if (!video) return setCurtain("on");
     if (!s.nativeVideo && !stageFed) return; // OS permission prompt still up / camera not started: keep the curtain
+    // A durable room keeps the opaque avatar curtain until the peer's first frame; its timer must never reveal black.
+    if (s.call?.link && s.remoteCam && !s.remoteFrame && !swap && !s.nativeVideo) return;
     // native RTCViews: give the app two frames after the first layout record; web: the first decoded frame (below),
     // with a fallback so a camera-off peer (hold frame / black) never keeps the curtain up
     const t = setTimeout(() => setCurtain((c) => (c === "on" ? "fading" : c)), s.nativeVideo ? NATIVE_REVEAL_MS : CURTAIN_FALLBACK_MS);
     return () => clearTimeout(t);
-  }, [video, s.nativeVideo, stageFed]);
+  }, [video, s.nativeVideo, stageFed, s.call?.link, s.remoteCam, s.remoteFrame, swap]);
   const revealStage = useCallback(() => setCurtain((c) => (c === "on" ? "fading" : c)), []);
   useEffect(() => {
     if (curtain === "fading" && prefersReducedMotion()) setCurtain("off");
@@ -551,8 +552,8 @@ export function CallOverlay() {
 
   return (
     <div className={cn(css.screen, nativeFullscreen && css.nativeVideoScreen, endedVideo && (s.nativeVideo ? cn(css.endFadeNow, css.endNative) : css.endFade))} role="dialog" aria-modal="true" aria-label={`Call with ${p.name}`} data-testid="call-screen" data-ui={s.ui} data-ended-video={endedVideo ? "1" : undefined} onPointerDown={video ? poke : undefined}>
-      {showStage ? <BigVideo which={stageWhich} mirrored={stageWhich === "local" && s.facing === "user"} tileRef={bigTile} onFirstFrame={revealStage} onAttached={onStageAttached} /> : <Background s={s} />}
-      {stagePip && <Pip which={stageWhich === "local" ? "remote" : "local"} mirrored={stageWhich === "remote" && s.facing === "user"} onSwap={() => setSwap((x) => !x)} tileRef={pipTile} onTileChanged={reportNativeLayout} />}
+      {showStage ? <BigVideo which={stageWhich} mirrored={stageWhich === "local" && s.facing === "user"} tileRef={bigTile} onFirstFrame={() => { if (stageWhich === "remote") callEngine.remoteFrameRendered(); revealStage(); }} onAttached={onStageAttached} /> : <Background s={s} />}
+      {stagePip && <Pip which={stageWhich === "local" ? "remote" : "local"} mirrored={stageWhich === "remote" && s.facing === "user"} onSwap={() => setSwap((x) => !x)} tileRef={pipTile} onTileChanged={reportNativeLayout} onFirstFrame={stageWhich === "local" ? () => callEngine.remoteFrameRendered() : undefined} />}
       {selfPip && <Pip which="local" mirrored={s.facing === "user"} onSwap={() => {}} />}
       {video && curtain !== "off" && <Curtain s={s} fading={curtain === "fading"} onGone={() => setCurtain("off")} />}
 
@@ -638,8 +639,7 @@ export function CallOverlay() {
               {p.name}
             </div>
             <div className="mt-1 flex items-center justify-center gap-2 text-[15px] text-white/80 tabular-nums drop-shadow" data-testid="call-status">
-              {statusText(s)}
-              {s.remoteMuted && active && <MicOff className="h-4 w-4" aria-label="Muted" />}
+              <CallStageStatus s={s} />
             </div>
           </div>
         </div>

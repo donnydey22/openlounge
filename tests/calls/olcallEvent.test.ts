@@ -91,8 +91,8 @@ for (const [name, hook] of [
     const s = svc((e, id) => { seen.push(e); return e === "call:start" ? hook(e, id) : Promise.resolve({ status: 200, legs: {} }); }, { push, emits });
     try {
       const st = await s.start("a", "b", false, "ca");
-      assert.equal(st.ok, false);
-      if (!st.ok) assert.equal(st.reason, "calling_unavailable");
+      assert.ok(st.ok, "A-2 admits the caller even when optional ring notification fails");
+      if (st.ok) assert.equal(st.call.roomRevoked, undefined);
       assert.deepEqual(pushed, []);
       assert.ok(!emits.includes("b:call:incoming"));
       assert.deepEqual(seen, ["call:link", "call:link", "call:start"]);
@@ -100,13 +100,16 @@ for (const [name, hook] of [
   });
 }
 
-test("strict ring gate: a call server that never answers is cut off at 3 s", async () => {
+test("strict ring gate: an unanswered call:start notification is cut off at 3 s without rolling back admission", async () => {
   const pushed: string[] = [];
-  const s = svc(() => new Promise(() => {}), { push: { incoming: (u: string) => pushed.push(u), cancel: () => {} } });
+  const s = svc((e) => e === "call:start" ? new Promise(() => {}) : Promise.resolve({ status: 200, legs: {} }),
+    { push: { incoming: (u: string) => pushed.push(u), cancel: () => {} } });
   try {
     const t0 = Date.now(); const st = await s.start("a", "b", false, "ca");
+    assert.ok(st.ok, "notification timeout does not roll back durable-room admission");
+    await new Promise((r) => setTimeout(r, 3100));
     const took = Date.now() - t0;
-    assert.equal(st.ok, false); assert.deepEqual(pushed, []);
+    assert.deepEqual(pushed, []);
     assert.ok(took >= 2900 && took < 4500, `took ${took} ms`);
   } finally { s.dispose?.(); }
 });

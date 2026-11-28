@@ -6,25 +6,53 @@ const thread = readFileSync("src/components/chat/DmThread.tsx", "utf8");
 const actions = readFileSync("src/components/rooms/DmRoomActions.tsx", "utf8");
 const engine = readFileSync("src/lib/calls/engine.ts", "utf8");
 const bubble = readFileSync("src/components/calls/CallMessageRow.tsx", "utf8");
+const callsPage = readFileSync("src/app/calls/page.tsx", "utf8");
+const provider = readFileSync("src/components/calls/CallProvider.tsx", "utf8");
 const matches = (source: string, re: RegExp) => assert.ok(re.test(source), re.toString());
 const misses = (source: string, re: RegExp) => assert.ok(!re.test(source), `unexpected ${re}`);
 
-test("header, Talk Live Start, and Create Link share the same deduplicated resolved-room operation", () => {
-  const flow = thread.slice(thread.indexOf("const openPairRoom"), thread.indexOf("const autoCalled"));
+test("only the header video icon rings; middle Start uses the same resolved-room join without ring intent", () => {
+  const flow = thread.slice(thread.indexOf("const openPairRoom"), thread.indexOf("const createCallLink"));
   matches(flow, /if \(roomFlow\.current\) return roomFlow\.current/);
-  matches(flow, /"call:link", \{ peerId: peer\.id \}/);
-  matches(flow, /await callEngine\.joinCreatedLink\(r\.call\)/);
-  matches(flow, /const callPeer = .*openPairRoom/);
-  matches(flow, /const startLinkCall = .*openPairRoom/);
-  matches(flow, /const createCallLink = useCallback/);
-  matches(flow, /const opened = await openPairRoom\(\)/);
-  misses(flow, /"dm:send"|prejoinLink|joinFromPrejoin/);
-  const share = flow.slice(flow.indexOf("const createCallLink"));
-  assert.ok(share.indexOf("await openPairRoom()") < share.indexOf("navigator.share"), "Share is secondary to successful room entry");
+  matches(flow, /await callEngine\.openPeerLink\(peer\.id, ring\)/);
+  matches(flow, /result\.offline\) toast\("You're offline"\)/);
+  misses(flow, /Couldn't open the call room|"dm:send"|prejoinLink|joinFromPrejoin/);
+  matches(engine, /async openPeerLink\(peerId: string, ring = false\)/);
+  matches(engine, /"call:link", \{ peerId \}/);
+  matches(engine, /await this\.joinCreatedLink\(r\.call, ring\)/);
+  matches(engine, /policy\.delays\[attempt\]/);
+  matches(thread, /const callPeer = .*openPairRoom\(true\)/);
+  matches(thread, /const startLinkCall = .*openPairRoom\(false\)/);
+  matches(engine, /joinCreatedLink\(c: CallInfo, ring = false\)/);
+  matches(engine, /"call:join", \{ callId: c\.id, platform: nativePlatform\(\) \?\? "web", ring: opts\.ring === true \}/);
 });
 
-test("the chat bubble opens its canonical URL directly instead of creating another room", () => {
-  matches(thread, /const openCallBubble[\s\S]{0,350}callEngine\.openFromLink\(id, false\)/);
+test("Calls-tab video buttons also use silent durable-link admission, never the ringing API", () => {
+  matches(callsPage, /data-testid="calls-tile-call"[\s\S]{0,500}joinCallLink\(p\.id\)/);
+  matches(callsPage, /data-testid="calls-row-call"[\s\S]{0,700}joinCallLink\(p\.id\)/);
+  misses(callsPage, /startCall|callEngine\.start/);
+  matches(provider, /joinCallLink\(peerId: string\)[\s\S]{0,150}joinPeerLink\(peerId\)/);
+  matches(engine, /async joinPeerLink\(peerId: string\)[\s\S]{0,150}openPeerLink\(peerId, false\)/);
+});
+
+test("Create Link resolves, copies, and invokes the native-first share bridge without entering the room", () => {
+  const share = thread.slice(thread.indexOf("const createCallLink"), thread.indexOf("const openCallBubble"));
+  matches(share, /"call:link", \{ peerId: peer\.id, join: false \}/);
+  matches(share, /await copyNativeText\(r\.url\)/);
+  matches(share, /toast\("Link copied"\)/);
+  matches(share, /await shareLink\("Join my Open Lounge call", r\.url\)/);
+  matches(share, /Couldn't create the link\. Try again\./);
+  misses(share, /openPairRoom|joinCreatedLink|call:join|call:start/);
+});
+
+test("chat-bubble and missed-call URL entry never ring, with or without a canonical URL", () => {
+  const open = thread.slice(thread.indexOf("const openCallBubble"), thread.indexOf("const autoCalled"));
+  matches(open, /if \(!url\) \{ void openPairRoom\(false\); return; \}/);
+  matches(open, /callEngine\.openFromLink\(id, false\)/);
+  misses(open, /callPeer|openPairRoom\(true\)/);
+  const automatic = thread.slice(thread.indexOf("const autoCalled"), thread.indexOf("const onCardSent"));
+  matches(automatic, /openPairRoom\(false\)/);
+  misses(automatic, /callPeer|openPairRoom\(true\)/);
   matches(thread, /onCallBack=\{openCallBubble\}/);
   matches(bubble, /meta\.url/);
   matches(bubble, /Link revoked/);

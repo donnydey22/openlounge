@@ -89,21 +89,23 @@ test("a drop shorter than the grace keeps the call; the other side sees offline 
   await A.client.req("call:hangup", { callId });
 });
 
-test("a drop longer than the grace ends the call as completed / connection_lost (not missed)", async () => {
+test("a drop longer than the grace releases only that occupant and preserves the durable room", async () => {
   await sleep(300);
   const callId = await activeCall();
   await sleep(1100); // some talk time
   B.client.close();
-  const end = await waitFor(() => inA.find((e) => e.ev === "call:state" && e.data.call.id === callId && e.data.call.phase === "ended"), 6000);
-  assert.equal(end.data.call.outcome, "completed");
-  assert.equal(end.data.reason, "connection_lost");
-  assert.equal(end.data.by, id(B));
-  const off = inA.find((e) => e.ev === "call:peer" && e.data.callId === callId && e.data.online === false)!;
-  assert.ok(end.at - off.at >= 1100, `ended ${end.at - off.at}ms after the drop`);
+  const off = await waitFor(() => inA.find((e) => e.ev === "call:peer" && e.data.callId === callId && e.data.online === false));
+  const left = await waitFor(() => inA.find((e) => e.ev === "call:peer" && e.data.callId === callId && e.data.userId === id(B) && e.data.left === true), 6000);
+  assert.ok(left.at - off.at >= 1100, `released ${left.at - off.at}ms after the drop`);
+  assert.equal(inA.some((e) => e.ev === "call:state" && e.data.call.id === callId && e.data.call.phase === "ended"), false);
   const msg = await waitFor(() => inA.findLast((e) => e.ev === "dm:message" && e.data.call?.id === callId && e.data.call.outcome === "completed"));
   assert.equal(msg.data.call.outcome, "completed");
   assert.ok(msg.data.call.durationSec >= 1);
+  assert.equal((await A.client.req("call:current", {})).call?.id, callId);
   const c = await reconnectB();
   B = { ...B, client: c };
   assert.equal((await B.client.req("call:current", {})).call, null);
+  const room = await A.client.req("call:get", { callId });
+  assert.ok(room.ok); assert.equal(room.call.roomRevoked, undefined);
+  await A.client.req("call:hangup", { callId });
 });

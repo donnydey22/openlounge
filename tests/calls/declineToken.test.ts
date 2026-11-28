@@ -1,6 +1,6 @@
 // Per-call decline token (server/calls/declineToken.ts): Decline from CallKit / the Android call screen works with no
 // session (expired 1-hour access token). Scoped to one call + callee, expires with the ring, single-use.
-import { test, before, after } from "node:test";
+import { test, before, after, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import "./env";
@@ -89,6 +89,15 @@ before(async () => {
   await B.client.req("presence:visible", { visible: false });
   await D.client.req("presence:visible", { visible: false });
 });
+afterEach(async () => {
+  // Decline now ends only the invitation. Explicitly release the caller's joined occupancy between independent cases.
+  for (const peer of [B, D]) {
+    const current = await A.client.req("call:current", {});
+    if (current.call) await A.client.req("call:hangup", { callId: current.call.id });
+    const theirs = await peer.client.req("call:current", {});
+    if (theirs.call) await peer.client.req("call:hangup", { callId: theirs.call.id });
+  }
+});
 after(async () => {
   for (const x of [A, B, D]) x?.client.close();
   await app?.close();
@@ -104,16 +113,16 @@ async function ring(callee: L) {
 }
 const phaseOf = async (callId: string) => (await api(app.base, `/api/calls/${callId}`, undefined, { token: tok(A) })).data.call;
 
-test("ring push carries the token on BOTH surfaces (VoIP + FCM); Decline works with no session; replay rejected", async () => {
+test("ring push carries the token on BOTH surfaces (VoIP + FCM); Decline ends only the invitation; replay rejected", async () => {
   const r = await ring(B);
   assert.ok(r.voip, "VoIP payload has declineToken");
   assert.equal(r.voip, r.fcm); // one token per ring, shared by the iPhone and the Android phone
   // no Authorization header at all (expired session = the wrapper has nothing valid to send)
   const d = await api(app.base, `/api/calls/${r.callId}/decline`, {}, H(r.fcm));
   assert.equal(d.status, 200, JSON.stringify(d.data));
-  assert.equal(d.data.phase, "ended");
+  assert.equal(d.data.phase, "calling");
   const c = await phaseOf(r.callId);
-  assert.equal(c.phase, "ended");
+  assert.equal(c.phase, "calling");
   assert.equal(c.outcome, "declined");
   // replay (same token again, header or body) → 409 replayed
   const again = await api(app.base, `/api/calls/${r.callId}/decline`, {}, H(r.fcm));
@@ -129,10 +138,11 @@ test("body form {declineToken} works too (no session)", async () => {
   assert.equal((await phaseOf(r.callId)).outcome, "declined");
 });
 
-test("wrong call: B's token for call 1 can't decline call 2", async () => {
+test("wrong call: B's token for call 1 can't decline a different pair's call 2", async () => {
   const r1 = await ring(B);
   await A.client.req("call:hangup", { callId: r1.callId });
-  const r2 = await ring(B);
+  const r2 = await ring(D);
+  assert.notEqual(r2.callId, r1.callId, "the negative fixture must use a different durable room");
   const d = await api(app.base, `/api/calls/${r2.callId}/decline`, {}, H(r1.fcm));
   assert.equal(d.status, 401);
   assert.equal(d.data.reason, "wrong_call");
@@ -181,7 +191,7 @@ test("no token and no session → 401; garbage token → 401; a valid session st
   assert.equal(d.status, 200, JSON.stringify(d.data));
 });
 
-test("token can't hang up an answered call; caller-cancelled call → 200 ended", async () => {
+test("token can't hang up an answered call; caller-cancelled ring ends only its invitation", async () => {
   const r = await ring(D);
   const acc = await D.client.req("call:accept", { callId: r.callId });
   assert.equal(acc.ok, true, JSON.stringify(acc));
@@ -195,11 +205,11 @@ test("token can't hang up an answered call; caller-cancelled call → 200 ended"
   await A.client.req("call:hangup", { callId: r2.callId });
   const d2 = await api(app.base, `/api/calls/${r2.callId}/decline`, {}, H(r2.fcm));
   assert.equal(d2.status, 200);
-  assert.equal(d2.data.phase, "ended");
+  assert.equal(d2.data.phase, "calling");
 });
 
 test("expired session: a stale/invalid bearer + valid token still declines", async () => {
-  const r = await ring(B);
+  const r = await ring(D);
   const d = await api(app.base, `/api/calls/${r.callId}/decline`, {}, { token: "expired.access.token", headers: { "X-Call-Decline-Token": r.fcm } });
   assert.equal(d.status, 200, JSON.stringify(d.data));
   assert.equal((await phaseOf(r.callId)).outcome, "declined");

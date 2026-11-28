@@ -12,7 +12,7 @@ function svc(clock: { now: number }, connected: Set<string> = new Set(["a", "b"]
 }
 const phase = (s: CallService, id: string) => (s as any).calls.get(id).phase;
 
-test("half-open ring: a vanished inviter cancels the ring and terminates its pre-seeded link", async () => {
+test("half-open ring: a vanished inviter cancels only the ring and preserves its durable link", async () => {
   const clock = { now: 1_700_000_000_000 };
   const { s, logs } = svc(clock);
   try {
@@ -25,12 +25,12 @@ test("half-open ring: a vanished inviter cancels the ring and terminates its pre
     assert.notEqual(phase(s, st.call.id), "ended", "short blips (WebView reload) are tolerated");
     assert.equal((s as any).calls.get(st.call.id).invitation.outcome, null);
     clock.now += 2_000; s._sweep();
-    assert.equal(phase(s, st.call.id), "ended", "caller cancellation terminates the pre-seeded link");
+    assert.notEqual(phase(s, st.call.id), "ended", "caller cancellation leaves the durable room joinable");
     assert.equal((s as any).calls.get(st.call.id).outcome, "cancelled");
     assert.equal((s as any).calls.get(st.call.id).invitation.outcome, "cancelled");
     assert.ok(logs.includes("call caller detached"));
     assert.equal(s.isBusy("b"), false, "callee is free again");
-    assert.equal((await s.get_(st.call.id, "a")).ok, false);
+    assert.equal((await s.get_(st.call.id, "a")).ok, true);
   } finally { s.dispose(); }
 });
 
@@ -60,7 +60,7 @@ test("half-open ring: calls started without a connection id (legacy path) are un
   } finally { s.dispose(); }
 });
 
-test("half-open ring: an inviter with no socket cancels the ring and terminates its pre-seeded link", async () => {
+test("half-open ring: an inviter with no socket cancels only the ring and preserves its durable link", async () => {
   const clock = { now: 1_700_000_000_000 };
   const connected = new Set(["b"]);
   const { s } = svc(clock, connected);
@@ -69,9 +69,9 @@ test("half-open ring: an inviter with no socket cancels the ring and terminates 
     assert.ok(st.ok); if (!st.ok) return;
     s._sweep();
     clock.now += CALL_CALLER_GONE_MS + 1_000; s._sweep();
-    assert.equal(phase(s, st.call.id), "ended");
+    assert.notEqual(phase(s, st.call.id), "ended");
     assert.equal((s as any).calls.get(st.call.id).invitation.outcome, "cancelled");
-    assert.equal((await s.get_(st.call.id, "a")).ok, false);
+    assert.equal((await s.get_(st.call.id, "a")).ok, true);
   } finally { s.dispose(); }
 });
 

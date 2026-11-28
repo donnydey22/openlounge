@@ -50,6 +50,20 @@ test("creator entry and canonical-link entry use the same camera + mic defaults"
   assert.equal(e.s.muted, false);
 });
 
+test("ordinary link joins send ring=false and only explicit header entry sends ring=true", async () => {
+  const e = engine();
+  const joins: any[] = [];
+  e.socket.request = (ev: string, data: any) => {
+    if (ev === "call:join") joins.push(data);
+    return Promise.resolve(ev === "call:get" ? { ok: true, call: LINK } : { ok: true, call: LINK, media: MEDIA });
+  };
+  assert.equal(await e.joinCreatedLink(LINK), true);
+  assert.equal((await e.openFromLink("L1", false)).ended, false);
+  assert.equal(await e.joinPeerLink("u_a"), true);
+  assert.equal(await e.joinCreatedLink(LINK, true), true);
+  assert.deepEqual(joins.map((j) => j.ring), [false, false, false, true]);
+});
+
 test("camera denied during direct entry: audio join continues with the avatar fallback", async () => {
   const e = engine("denied");
   const r = await e.openFromLink("L1", false);

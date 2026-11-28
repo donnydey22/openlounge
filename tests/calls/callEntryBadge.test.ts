@@ -100,7 +100,7 @@ test("older unread messages are NOT cleared by an answered call entry arriving a
   assert.equal(await total(B.client), 2);
 });
 
-test("Donny's case: four stuck call badges (audio + video, missed) across two peers each clear when opened, and the clear reaches every other device", async () => {
+test("Donny's case: repeated missed audio + video invitations across two peers each clear when opened, and the clear reaches every other device", async () => {
   const C = await phoneLogin(app.wsUrl, phone(), { firstName: "Sam", username: `sam_${uniq()}` });
   assert.ok((await B.client.req("dm:send", { to: id(C), text: "hi sam" })).ok);
   assert.ok((await C.client.req("dm:send", { to: id(B), text: "hey" })).ok);
@@ -116,14 +116,15 @@ test("Donny's case: four stuck call badges (audio + video, missed) across two pe
   };
   await missed(A, false); await missed(A, true); // Keiko: audio + video
   await missed(C, false); await missed(C, true); // Sam: audio + video
-  assert.equal(await total(B.client), base + 4);
-  assert.equal(await rowUnread(other.c, id(A)), 2);
-  assert.equal(await rowUnread(other.c, id(C)), 2);
-  // open Keiko's thread on web → phone sees 0 for Keiko, Sam's two remain
+  // A-1 keeps one canonical room and therefore one call bubble per pair; repeated missed invitations stay one unread item.
+  assert.equal(await total(B.client), base + 2);
+  assert.equal(await rowUnread(other.c, id(A)), 1);
+  assert.equal(await rowUnread(other.c, id(C)), 1);
+  // open Keiko's thread on web → phone sees 0 for Keiko, Sam's one remains
   let n = other.box.length;
   await B.client.req("dm:read", { peerId: id(A) });
   let st = await waitFor(() => other.box.slice(n).find((e) => e.ev === "dm:read-state" && e.data.peerId === id(A)));
-  assert.deepEqual([st.data.unread, st.data.total], [0, base + 2]);
+  assert.deepEqual([st.data.unread, st.data.total], [0, base + 1]);
   // open Sam's thread on the phone → web sees 0
   const web = inbox(B.client.ws);
   await other.c.req("dm:read", { peerId: id(C) });

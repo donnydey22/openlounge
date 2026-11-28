@@ -48,7 +48,9 @@ test("olcall credentials: participant/role scoped, consent gated, fresh on rejoi
   assert.deepEqual(claims(r.media.token), { callId, userId: id(A), role: "caller", exp: r.media.expiresAt, link: true });
   assert.equal(JSON.stringify(r.media).includes(process.env.OLCALL_TOKEN_SECRET!), false);
   assert.equal(JSON.stringify(r.media).includes(process.env.OLCALL_TURN_SECRET!), false);
-  assert.equal((await C.client.req("call:get", { callId })).ok, false);
+  const holder = await C.client.req("call:get", { callId });
+  assert.ok(holder.ok, "an authorized signed-in holder may resolve the durable link");
+  assert.equal(holder.ok ? holder.media : null, null, "link resolution does not admit the holder or issue media");
   assert.equal((await C.client.req("rtc:iceConfig", { callId })).reason, "p2p_removed");
   const ringing = await B.client.req("call:get", { callId });
   assert.ok(ringing.ok);

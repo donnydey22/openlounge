@@ -4,6 +4,7 @@ export interface OpenLoungeNativeBridge {
   getPushToken?(): string; // "" until FCM hands one out
   getPlatform?(): string; // "android" | "ios"
   share?(text: string, url: string): void;
+  copy?(text: string): void;
   haptic?(type: string): void;
   /** shows the OS permission prompt if needed; result comes back via window.__olContacts(json) */
   requestContacts?(): void;
@@ -12,6 +13,8 @@ export interface OpenLoungeNativeBridge {
   requestNotificationPermission?(): void;
   /** Native launcher / app-icon unread badge. */
   setBadge?(count: number): void;
+  /** Synchronous Android connectivity gate for the DM header's resolve/ring entry. */
+  callEntryOnline?(): boolean;
   /** iOS RN WebView fallback */
   postMessage?(s: string): void;
 }
@@ -52,6 +55,15 @@ export function readNativeContacts(timeoutMs = 60_000): Promise<{ contacts: Nati
     };
     n.requestContacts!();
   });
+}
+
+/** Copy through the native clipboard when present, otherwise the browser clipboard. */
+export async function copyText(text: string): Promise<boolean> {
+  try {
+    const n = native();
+    if (n?.copy) { n.copy(text); return true; }
+    await navigator.clipboard.writeText(text); return true;
+  } catch { return false; }
 }
 
 /** Native share sheet → navigator.share → clipboard. Returns how it was shared. */

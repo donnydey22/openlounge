@@ -15,13 +15,12 @@ function svc(fg: Map<string, boolean>) {
   return { s, pushes };
 }
 
-test("ring → callee backgrounds the app → one non-VoIP push after the debounce; answer cancels it", async () => {
+test("unacknowledged ring → callee backgrounds the app → one non-VoIP push after the debounce; answer cancels it", async () => {
   const fg = new Map([["b", true]]);
   const { s, pushes } = svc(fg);
   try {
     const st = await s.start("a", "b", false, "ca");
     assert.ok(st.ok); if (!st.ok) return;
-    s.ack(st.call.id, "b");
     fg.set("b", false);
     s.visibilityChanged("b");
     s.visibilityChanged("b"); // repeated hide events don't double-push
@@ -29,6 +28,18 @@ test("ring → callee backgrounds the app → one non-VoIP push after the deboun
     assert.deepEqual(pushes, ["repush"], "never a second VoIP/CallKit push");
     await s.accept(st.call.id, "b", "cb");
     assert.deepEqual(pushes, ["repush", "cancel:answered"]);
+  } finally { s.dispose(); }
+});
+
+test("acknowledged invitation + brief hidden flip on a connected socket → no repush", async () => {
+  const fg = new Map([["b", true]]);
+  const { s, pushes } = svc(fg);
+  try {
+    const st = await s.start("a", "b", false, "ca"); assert.ok(st.ok); if (!st.ok) return;
+    assert.equal(s.ack(st.call.id, "b", st.call.invitationId!).ok, true);
+    fg.set("b", false); s.visibilityChanged("b");
+    await wait(CALL_BG_RING_PUSH_MS + 200);
+    assert.deepEqual(pushes, []);
   } finally { s.dispose(); }
 });
 

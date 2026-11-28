@@ -15,5 +15,6 @@ test("warm native Accept: page exposes __olAcceptCall and falls back (false) whe
 test("peer signalling drop while media flows does not flash reconnecting immediately", () => {
   const src = read("../../src/lib/calls/engine.ts");
   assert.match(src, /PEER_OFFLINE_GRACE_MS = 15_000/);
-  assert.match(src, /if \(!this\.mediaConnected\(\)\) return this\.set\(\{ peerReconnecting: true \}\)/);
+  assert.match(src, /if \(!this\.mediaConnected\(\)\) \{\s*if \(d\.left !== true\) this\.set\(\{ peerReconnecting: true \}\);\s*return;/);
+  assert.match(src, /peerLeft: d\.left === true/, "an explicit peer-left event is not a transient reconnect");
 });

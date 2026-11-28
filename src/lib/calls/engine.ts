@@ -18,10 +18,12 @@ import type { CallFailure } from "./rtc/CallFailures";
 import { NativeMediaSession, nativeMediaCmd, nativeSignalConnected, nativeCallingProtocolAvailable, useNativeMedia } from "./nativeMediaSession";
 import { CallTelemetry } from "./callTelemetry";
 import { swapVideoTrack } from "./frameHold";
+import { KeyframeOnJoin } from "./keyframeOnJoin";
 
 /** "prejoin": the link join screen (Donny t6093u): preview + mic / camera toggles + Join. Nothing is joined yet. */
 export type CallUi = "prejoin" | "incoming" | "outgoing" | "connecting" | "active" | "ended";
 export type Quality = "excellent" | "good" | "poor" | "lost" | "unknown";
+export type PeerLinkEntry = { ok: true; offline: false; url: string } | { ok: false; offline: boolean };
 
 /** Where a hang-up came from: the page's End button, a native End (CallKit / Telecom / call screen), or a failure path. */
 export type HangupSource = "button" | "native" | "failure";
@@ -52,6 +54,10 @@ export interface CallSnapshot {
   reconnecting: boolean;
   /** the other person lost their connection (server call:peer / LiveKit): "Bea is reconnecting…" */
   peerReconnecting: boolean;
+  /** Durable-room stage presence, independent of the room's ringing/active phase. */
+  peerPresent: boolean;
+  peerLeft: boolean;
+  remoteFrame: boolean;
   connectedAt: number | null;
   endedText: string | null;
   /** ended because of busy / no answer → offer "Call again" */
@@ -97,6 +103,9 @@ const initial = (): CallSnapshot => ({
   quality: "unknown",
   reconnecting: false,
   peerReconnecting: false,
+  peerPresent: false,
+  peerLeft: false,
+  remoteFrame: false,
   connectedAt: null,
   endedText: null,
   canRetry: false,
@@ -193,6 +202,11 @@ export class CallEngine {
   private lastPeer: { id: string; video: boolean } | null = null;
   /** when the FSM entered Connecting (hang-up gate escape clock); null outside Connecting */
   private connectingSince: number | null = null;
+  private keyframes: KeyframeOnJoin | null = null;
+  private linkRetryAttempt = 0;
+  private linkRetryTimer: ReturnType<typeof setTimeout> | null = null;
+  private linkRetrying = false;
+  static LINK_RETRY_DELAYS_MS = [300, 1000, 2000] as const;
 
   // ---------- store plumbing ----------
   subscribe = (l: () => void) => {
@@ -379,13 +393,26 @@ export class CallEngine {
       if (!g.call) return { peerId: null, ended: true, error: g.error || "This call isn't available" };
       const c = g.call;
       const peerId = c.callerId === this.meId ? c.calleeId : c.callerId;
+      const pairMember = c.callerId === this.meId || c.calleeId === this.meId;
+      // A revoke may race the initial call:get. Only this URL's pair members may follow it to the pair's current room;
+      // outside holders retain the authoritative revoked response from the server.
+      if (pairMember && c.link && (c.roomRevoked || c.phase === "ended")) {
+        const recovered = await this.openPeerLink(peerId, false);
+        if (recovered.ok) return { peerId, ended: false };
+        return { peerId, ended: true, error: recovered.offline ? "You're offline" : "Call room unavailable" };
+      }
       if (!g.ok) return { peerId, ended: true, error: g.error || "This call isn't available" };
       if (c.phase === "ended") return { peerId, ended: true, error: c.roomRevoked ? "This call link was revoked" : "Call ended" };
       // Opening the canonical URL (or a historical alias) is the Accept gesture. There is no link-level prejoin or
       // second ringing gate: joinLink starts camera + microphone and the server authoritatively completes this ring.
       if (c.link) {
         const ok = await this.joinLink(c);
-        return { peerId, ended: !ok, ...(ok ? {} : { error: this.s.error || "Couldn't open the call room. Try again." }) };
+        if (!ok && pairMember && /revoked|Room changed|Call ended/i.test(this.s.error ?? "")) {
+          const recovered = await this.openPeerLink(peerId, false);
+          if (recovered.ok) return { peerId, ended: false };
+          return { peerId, ended: true, error: recovered.offline ? "You're offline" : "Call room unavailable" };
+        }
+        return { peerId, ended: !ok, ...(ok ? {} : { error: this.s.error || "Call room unavailable" }) };
       }
       if (c.calleeId === this.meId && c.phase !== "active") {
         if (this.s.call?.id !== c.id) this.onIncoming({ call: c, media: g.media ?? null });
@@ -420,9 +447,55 @@ export class CallEngine {
   }
 
   /** Press-to-Connecting (Donny t6078u): the link's creator already holds the CallInfo from call:link, so it joins at once
-   *  (ui "connecting" synchronously, then call:join) with no call:get round trip first. Same join path as a tap. */
-  joinCreatedLink(c: CallInfo): Promise<boolean> {
-    return this.joinLink(c);
+   *  (ui "connecting" synchronously, then call:join) with no call:get round trip first. Same join path as a tap.
+   *  Only the DM header video icon passes ring=true; every other durable-link entry is silent. */
+  joinCreatedLink(c: CallInfo, ring = false): Promise<boolean> {
+    return this.joinLink(c, { ring });
+  }
+
+  private async callEntryPolicy(): Promise<{ online: boolean; delays: readonly number[] }> {
+    let online = typeof navigator === "undefined" || navigator.onLine !== false;
+    const bridge = native();
+    if (bridge?.callEntryOnline) {
+      try { online = bridge.callEntryOnline() && online; } catch { /* the socket remains the transport authority */ }
+    } else if (useNativeMedia()) {
+      // iOS answers through NativeMedia using its NWPathMonitor; no native signaling client is introduced.
+      try {
+        const p = await nativeMediaCmd({ op: "callEntry" }) as { online?: unknown; retryMs?: unknown };
+        if (typeof p?.online === "boolean") online = p.online && online;
+        if (Array.isArray(p?.retryMs) && p.retryMs.length === 3 && p.retryMs.every((v) => typeof v === "number" && v >= 0 && v <= 10_000))
+          return { online, delays: p.retryMs as number[] };
+      } catch { /* use the common bounded policy below */ }
+    }
+    return { online, delays: CallEngine.LINK_RETRY_DELAYS_MS };
+  }
+
+  /** The DM header and native WebViews share this get-or-create -> join/ring operation. A dead response is never
+   *  joined or shown as an error: resolve again so the server can atomically replace it. Only transient entry failures
+   *  are retried; caller busy/full/answered-elsewhere decisions remain immediate. */
+  async openPeerLink(peerId: string, ring = false): Promise<PeerLinkEntry> {
+    let policy = await this.callEntryPolicy();
+    for (let attempt = 0; attempt <= policy.delays.length; attempt++) {
+      if (!policy.online) return { ok: false, offline: true };
+      try {
+        const r = await this.req<{ url?: string; call?: CallInfo }>("call:link", { peerId });
+        if (!r.call?.link || r.call.roomRevoked || r.call.phase === "ended") throw new Error("resolve-current-room");
+        const url = r.url || `/call/${encodeURIComponent(r.call.id)}`;
+        if (await this.joinCreatedLink(r.call, ring)) return { ok: true, offline: false, url };
+        const error = this.s.error ?? "";
+        if (/already in a call|Leave the room|full \(2 people|Answered on another device|permission|blocked/i.test(error))
+          return { ok: false, offline: false };
+      } catch { /* connection, persistence, and dead-room responses are retried below */ }
+      if (attempt === policy.delays.length) break;
+      await new Promise((done) => setTimeout(done, policy.delays[attempt]));
+      policy = await this.callEntryPolicy();
+    }
+    return { ok: false, offline: !policy.online || (typeof navigator !== "undefined" && navigator.onLine === false) };
+  }
+
+  /** Non-header video actions (for example Calls-tab history) resolve the same durable room but never ring. */
+  async joinPeerLink(peerId: string): Promise<boolean> {
+    return (await this.openPeerLink(peerId, false)).ok;
   }
 
   /** Link join screen (t6093u): shows the room with mic / camera toggles; nothing joins until Join. */
@@ -473,8 +546,20 @@ export class CallEngine {
    *  last frame (the call server only relays media state while their leg is up). */
   noteLinkRoom(here: string[]) {
     if (!this.s.call?.link || this.s.ui === "prejoin") return;
-    if (here.some((u) => u !== this.meId)) return;
-    if (this.s.remoteCam || this.s.remoteMuted) this.set({ remoteCam: false, remoteMuted: false });
+    const present = here.some((u) => u !== this.meId);
+    const left = !present && this.s.peerPresent;
+    if (present || this.s.remoteCam || this.s.remoteMuted || this.s.peerPresent || left) {
+      this.set({ peerPresent: present, peerLeft: left ? true : present ? false : this.s.peerLeft,
+        remoteCam: present ? this.s.remoteCam : false, remoteMuted: present ? this.s.remoteMuted : false,
+        remoteFrame: present ? this.s.remoteFrame : false });
+    }
+    this.keyframes?.update(this.mediaConnected(), present);
+  }
+
+  /** First decoded remote video frame on any visible tile: reveal video and cancel join keyframes. */
+  remoteFrameRendered() {
+    this.keyframes?.remoteFrame();
+    if (this.busy) this.set({ peerPresent: true, peerLeft: false, remoteFrame: true });
   }
 
   /** Leave the join screen without joining. */
@@ -487,7 +572,7 @@ export class CallEngine {
   }
 
   /** Join a call link (Donny, Nov 18 2026): the server mints the call; the joiner goes straight to Connecting. */
-  private async joinLink(c: CallInfo, opts: { muted?: boolean; camOn?: boolean } = {}): Promise<boolean> {
+  private async joinLink(c: CallInfo, opts: { muted?: boolean; camOn?: boolean; ring?: boolean } = {}): Promise<boolean> {
     if (this.s.call?.id === c.id && (this.rtc || this.native || this.roomPromise)) return true; // already joining or in it
     if (this.busy && this.s.call?.id !== c.id) {
       this.set({ error: "You're already in a call" });
@@ -495,6 +580,9 @@ export class CallEngine {
     }
     unlockAudio();
     this.clearEnd();
+    this.clearLinkRetry();
+    this.linkRetryAttempt = 0;
+    this.keyframes?.stop();
     const role = c.callerId === this.meId ? "caller" : "callee";
     this.set({ ...initial(), call: c, role, ui: "connecting", muted: !!opts.muted, camOn: opts.camOn ?? true, v: this.s.v + 1 });
     this.acceptedHere = true; // joined on this device: room state from the server is never "answered elsewhere"
@@ -503,9 +591,9 @@ export class CallEngine {
     // App surfaces (t6093u): a link join opens the same native live-room screen as an answered call (metadata only;
     // the server's lifecycle frames still drive it). Older apps ignore the extra fields.
     const peer = role === "caller" ? c.callee : c.caller;
-    postNative({ type: "call:answering", callId: c.id, name: peer?.name ?? "", photo: peer?.photoUrl ?? "", video: opts.camOn ?? true, link: true });
+    postNative({ type: "call:answering", callId: c.id, invitationId: c.invitationId ?? null, sessionSeq: c.sessionSeq ?? 0, name: peer?.name ?? "", photo: peer?.photoUrl ?? "", video: opts.camOn ?? true, link: true });
     this.linkJoining = c.id;
-    const r = await this.req<{ ok: boolean; call?: CallInfo; media?: CallMedia | null; error?: string }>("call:join", { callId: c.id, platform: nativePlatform() ?? "web" }).catch(() => ({ ok: false, error: "No connection" }) as const)
+    const r = await this.req<{ ok: boolean; call?: CallInfo; media?: CallMedia | null; error?: string }>("call:join", { callId: c.id, platform: nativePlatform() ?? "web", ring: opts.ring === true }).catch(() => ({ ok: false, error: "No connection" }) as const)
       .finally(() => { if (this.linkJoining === c.id) this.linkJoining = null; });
     const media = r.ok && "media" in r ? (r.media ?? null) : null;
     if (!r.ok || !media) {
@@ -722,17 +810,38 @@ export class CallEngine {
     this.olSig?.hangup(); // the call server drops this leg now (link) / ends the rung call, not after the socket grace
     const dur = this.s.connectedAt ? Math.round((Date.now() - this.s.connectedAt) / 1000) : 0;
     playHangup();
-    postNative({ type: "call:ended", callId: call.id });
+    postNative({ type: "call:ended", callId: call.id, invitationId: call.invitationId ?? null, sessionSeq: call.sessionSeq ?? 0 });
     this.teardownMedia();
     this.endWith(call, this.s.ui === "active" ? `Call ended · ${fmt(dur)}` : "Call cancelled", false);
   }
 
   // ---------- server state ----------
+  /** A durable room id outlives its invitations. Terminal frames must prove they belong to the current generation. */
+  private staleTerminal(call: CallInfo): boolean {
+    const current = this.s.call;
+    if (!current || !call.link || call.roomRevoked) return false;
+    const currentSeq = current.sessionSeq;
+    const incomingSeq = call.sessionSeq;
+    if (typeof currentSeq === "number" && typeof incomingSeq === "number" && incomingSeq < currentSeq) return true;
+    const currentInvitation = current.invitationId ?? null;
+    const incomingInvitation = call.invitationId ?? null;
+    if (currentInvitation && incomingInvitation !== currentInvitation) {
+      const newer = typeof currentSeq === "number" && typeof incomingSeq === "number" && incomingSeq > currentSeq;
+      if (!newer) return true;
+    }
+    return false;
+  }
+
   private onState = (d: { call: CallInfo; by?: string | null; state?: { callId?: string } & Record<string, unknown> }) => {
     const call = d?.call;
+    // Reject a prior generation before either native lifecycle forwarding or local teardown can dismiss the new ring.
+    if (call?.phase === "ended" && this.staleTerminal(call)) {
+      this.diag("stale-terminal-ignored", { invitationId: call.invitationId ?? "", sessionSeq: call.sessionSeq ?? -1 });
+      return;
+    }
     // BaoTime binding: the backend relays the olcall server's own snapshot (relay-only call:state). Forward it verbatim
     // to the native call screen, which renders only from these frames. The page never edits or invents one.
-    if (d?.state && call && d.state.callId === call.id) postNative({ type: "call:lifecycle", callId: call.id, lifecycle: d.state });
+    if (d?.state && call && d.state.callId === call.id) postNative({ type: "call:lifecycle", callId: call.id, invitationId: call.invitationId ?? null, sessionSeq: call.sessionSeq ?? 0, lifecycle: d.state });
     if (call) {
       const local = this.s.call?.id === call.id && (this.acceptedHere || this.s.role === "caller");
       const e = nextElsewhere(this.s.elsewhere, call, this.meId, local);
@@ -757,7 +866,7 @@ export class CallEngine {
         // stopBackgroundRing on ui change) and the native ring UI (CallKit / full-screen notification) here.
         this.ringStop("answered-elsewhere");
         stopTones();
-        postNative({ type: "call:ended", callId: call.id, reason: "answered_elsewhere" });
+        postNative({ type: "call:ended", callId: call.id, invitationId: call.invitationId ?? null, sessionSeq: call.sessionSeq ?? 0, reason: "answered_elsewhere" });
         this.teardownMedia();
         this.set({ ...initial(), elsewhere: nextElsewhere(this.s.elsewhere, call, this.meId, false), v: this.s.v + 1 });
         return;
@@ -783,14 +892,14 @@ export class CallEngine {
   };
 
   private finishLocal(outcome: CallOutcome, quiet: boolean, call: CallInfo | null = this.s.call, reason?: string) {
-    if (!call || !this.busy) return;
+    if (!call || !this.busy || (call.phase === "ended" && this.staleTerminal(call))) return;
     const role = this.s.role;
     const wasIncoming = this.s.ui === "incoming";
     this.ringStop(outcome === "cancelled" || outcome === "missed" ? "cancel" : "end");
     stopTones();
     this.teardownMedia();
     // a call answered early in CallKit (iOS b72) whose media never came up ends as failed, not as a normal hang-up
-    postNative({ type: "call:ended", callId: call.id, ...(outcome === "failed" ? { reason: "failed" } : {}) });
+    postNative({ type: "call:ended", callId: call.id, invitationId: call.invitationId ?? null, sessionSeq: call.sessionSeq ?? 0, ...(outcome === "failed" ? { reason: "failed" } : {}) });
     if (wasIncoming || quiet) {
       this.set({ ...initial(), v: this.s.v + 1 });
       return;
@@ -933,7 +1042,14 @@ export class CallEngine {
           this.onConnected(answer);
         } else this.set({ reconnecting: true });
       },
-      onRemoteVideo: (on) => { if (this.native === session) this.set({ remoteCam: on, videoInvite: on && !this.s.camOn }); },
+      onRemoteVideo: (on) => { if (this.native === session) this.set({ remoteCam: on, peerPresent: true, peerLeft: false, ...(on && !this.s.remoteCam ? { remoteFrame: false } : {}), videoInvite: on && !this.s.camOn }); },
+      onRemoteFrame: () => { if (this.native === session) this.remoteFrameRendered(); },
+      onPeer: (present, left) => {
+        if (this.native !== session) return;
+        const rejoined = present && !this.s.peerPresent;
+        this.set({ peerPresent: present, peerLeft: present ? false : left, remoteFrame: !present || rejoined ? false : this.s.remoteFrame });
+      },
+      onEarlyClose: () => { if (this.native === session && call.link) this.scheduleLinkRetry(call.id); },
       onCameraUnavailable: () => { if (this.native === session) this.set({ camOn: false, error: "Camera unavailable. Continuing with audio." }); },
     });
     this.native = session;
@@ -947,7 +1063,12 @@ export class CallEngine {
       this.onConnected(answer);
     } catch (e) {
       if (this.native === session && this.busy) {
-        this.netLog("native-connect-failed", { reason: String((e as Error)?.message ?? e).slice(0, 160) });
+        const reason = String((e as Error)?.message ?? e);
+        this.netLog("native-connect-failed", { reason: reason.slice(0, 160) });
+        if (call.link && /ws-(closed|failure)(-before-media)?/i.test(reason)) {
+          this.scheduleLinkRetry(call.id);
+          return null;
+        }
         this.set({ error: "Couldn't connect the call" });
         void this.hangup();
       }
@@ -964,15 +1085,34 @@ export class CallEngine {
     const sig = new OlcallSignaling(media, {
       callId: call.id,
       log: (ev, d) => this.netLog(ev, d ?? {}),
-      onPeer: (st) => { if (this.olSig === sig) this.set({ peerReconnecting: st === "reconnecting" }); },
+      onPeer: (st) => {
+        if (this.olSig !== sig) return;
+        const present = st === "connected";
+        const wasPresent = this.s.peerPresent;
+        this.set({ peerReconnecting: st === "reconnecting", peerPresent: present,
+          peerLeft: present ? false : this.s.peerLeft, remoteFrame: present && !wasPresent ? false : this.s.remoteFrame });
+        this.keyframes?.update(this.mediaConnected(), present);
+      },
       // Meet-style stage (t6094u): their video big only while their camera is on; their mute shows on the tile
       onPeerMedia: (st) => {
         if (this.olSig !== sig) return;
         const remoteCam = st.video === "active", remoteMuted = !!st.muted;
-        if (remoteCam !== this.s.remoteCam || remoteMuted !== this.s.remoteMuted) this.set({ remoteCam, remoteMuted });
+        const videoTurnedOn = remoteCam && !this.s.remoteCam;
+        if (videoTurnedOn || remoteCam !== this.s.remoteCam || remoteMuted !== this.s.remoteMuted || !this.s.peerPresent || this.s.peerLeft) {
+          this.set({ remoteCam, remoteMuted, peerPresent: true, peerLeft: false, ...(videoTurnedOn ? { remoteFrame: false } : {}) });
+        }
+        this.keyframes?.update(this.mediaConnected(), true);
+        if (videoTurnedOn) this.keyframes?.peerVideoOn();
+      },
+      onEarlyClose: () => {
+        if (this.olSig === sig && call.link) this.scheduleLinkRetry(call.id);
       },
       onBye: (detail) => {
         if (this.olSig !== sig || !this.busy || this.s.call?.id !== call.id) return;
+        if (call.link && detail === "ws-closed-before-media" && !this.mediaConnected()) {
+          this.scheduleLinkRetry(call.id);
+          return;
+        }
         // Our leg ended on the server but the call did not (e.g. a link leg dropped after a long outage): rejoin.
         setTimeout(() => { if (this.olSig === sig && this.busy && this.s.call?.id === call.id) void this.rejoin("olcall-bye:" + detail); }, 1000);
       },
@@ -980,6 +1120,8 @@ export class CallEngine {
       freshIce: async () => (await this.req<{ ok: boolean; iceServers?: TurnIceServer[] }>("call:turnRefresh", { callId: call.id }, 5_000).catch(() => null))?.iceServers ?? null,
     });
     this.olSig = sig;
+    this.keyframes?.stop();
+    this.keyframes = new KeyframeOnJoin(() => { sig.requestKeyframe("join"); });
     void sig.connect().catch((e) => this.netLog("olcall-join-failed", { err: String((e as Error)?.message ?? e).slice(0, 120) }));
     sig.mediaState(this.s.muted, this.s.camOn);
     const session = new CallSession(sig, {
@@ -993,12 +1135,18 @@ export class CallEngine {
       onRemoteTrack: (t) => {
         if (this.rtc !== session || t.kind !== "video") return;
         this.remoteVideo = t;
+        this.set({ peerPresent: true, peerLeft: false });
+        this.keyframes?.update(this.mediaConnected(), true);
         this.attachRawVideo(this.videoEls.remote, t);
       },
       onPhase: (p) => {
         if (this.rtc !== session) return;
         if (p === "recovering") this.set({ reconnecting: true });
-        if (p === "media-running") this.onConnected(answer);
+        if (p === "media-running") {
+          this.linkRetryAttempt = 0;
+          this.onConnected(answer);
+          this.keyframes?.update(true, this.s.peerPresent);
+        }
       },
       onFailure: (f: CallFailure) => {
         if (this.rtc !== session) return;
@@ -1018,6 +1166,7 @@ export class CallEngine {
       const f = e as CallFailure;
       if (this.rtc === session && this.busy) {
         this.netLog("rtc-start-failed", { kind: f?.kind, code: f?.code });
+        if (call.link && (this.linkRetryTimer || this.linkRetrying)) return null;
         if (f?.kind === "permission") this.set({ error: "Allow microphone access to make calls" });
         else if (f?.kind !== "session") this.set({ error: "Couldn't connect the call" });
         if (f?.kind !== "session") void this.hangup();
@@ -1044,6 +1193,59 @@ export class CallEngine {
     this.telemetry.start();
   }
 
+  /** A link's pre-media socket close is recoverable. Fresh room credentials are mandatory on every bounded retry. */
+  private clearLinkRetry() {
+    if (this.linkRetryTimer) clearTimeout(this.linkRetryTimer);
+    this.linkRetryTimer = null;
+  }
+
+  private scheduleLinkRetry(callId: string) {
+    const current = this.s.call;
+    if (!current?.link || current.id !== callId || current.roomRevoked || !this.busy || this.mediaConnected()) return;
+    if (this.linkRetryAttempt >= CallEngine.LINK_RETRY_DELAYS_MS.length) {
+      this.set({ error: "Couldn't connect the call" });
+      void this.hangup("failure");
+      return;
+    }
+    if (this.linkRetryTimer || this.linkRetrying) return;
+    const delay = CallEngine.LINK_RETRY_DELAYS_MS[this.linkRetryAttempt++];
+    this.set({ ui: "connecting", reconnecting: false });
+    this.linkRetryTimer = setTimeout(() => {
+      this.linkRetryTimer = null;
+      void this.retryLinkMedia(callId);
+    }, delay);
+  }
+
+  private async retryLinkMedia(callId: string) {
+    const current = this.s.call;
+    if (!current?.link || current.id !== callId || current.roomRevoked || !this.busy || this.mediaConnected() || this.linkRetrying) return;
+    this.linkRetrying = true;
+    let failed = true;
+    try {
+      const r = await this.req<{ ok: boolean; call?: CallInfo; media?: CallMedia | null; error?: string }>("call:get", { callId, refreshMedia: true }, 5_000);
+      if (this.s.call?.id !== callId || !this.busy) return;
+      // Media may have recovered on the existing socket while fresh credentials were in flight.
+      if (this.mediaConnected()) { failed = false; return; }
+      if (r.call?.roomRevoked || /revoked/i.test(r.error ?? "")) {
+        const call = { ...current, ...r.call, phase: "ended" as const, outcome: "cancelled" as const, roomRevoked: true };
+        this.finishLocal("cancelled", false, call, "revoked");
+        failed = false;
+        return;
+      }
+      if (!r.ok || !r.call || !r.media) return;
+      this.dropMedia();
+      this.media = r.media;
+      this.set({ call: r.call, ui: "connecting", reconnecting: false, error: null });
+      void this.connect(true);
+      failed = false; // a subsequent early-close callback owns the next attempt
+    } catch {
+      // The same bounded schedule handles a dropped realtime request too.
+    } finally {
+      this.linkRetrying = false;
+      if (failed) this.scheduleLinkRetry(callId);
+    }
+  }
+
   /** Socket/WS came back but media never came up (or the session closed): rebuild the one session once. */
   private rejoining = false;
   private async rejoin(reason: string) {
@@ -1059,6 +1261,8 @@ export class CallEngine {
   }
 
   private dropMedia() {
+    this.keyframes?.stop();
+    this.keyframes = null;
     this.telemetry?.stop();
     this.telemetry = null;
     this.rtc?.close();
@@ -1073,13 +1277,25 @@ export class CallEngine {
 
   private peerOfflineTimer: ReturnType<typeof setTimeout> | null = null;
   static PEER_OFFLINE_GRACE_MS = 15_000;
-  private onPeer = (d: { callId: string; userId: string; online: boolean }) => {
+  private onPeer = (d: { callId: string; userId: string; online: boolean; left?: boolean }) => {
     if (!d || d.callId !== this.s.call?.id || d.userId === this.meId) return;
     this.netLog(d.online ? "peer-online" : "peer-offline");
+    postNative({ type: "call:peer", callId: d.callId, online: d.online, left: d.left === true });
     if (this.peerOfflineTimer) clearTimeout(this.peerOfflineTimer);
     this.peerOfflineTimer = null;
-    if (d.online) return this.set({ peerReconnecting: false });
-    if (!this.mediaConnected()) return this.set({ peerReconnecting: true });
+    if (d.online) {
+      const rejoined = !this.s.peerPresent;
+      this.set({ peerReconnecting: false, peerPresent: true, peerLeft: false, ...(rejoined ? { remoteFrame: false } : {}) });
+      this.keyframes?.update(this.mediaConnected(), true);
+      return;
+    }
+    this.set({ peerPresent: false, peerLeft: d.left === true, remoteCam: d.left === true ? false : this.s.remoteCam,
+      remoteFrame: false, ...(d.left === true ? { peerReconnecting: false } : {}) });
+    this.keyframes?.update(this.mediaConnected(), false);
+    if (!this.mediaConnected()) {
+      if (d.left !== true) this.set({ peerReconnecting: true });
+      return;
+    }
     this.peerOfflineTimer = setTimeout(() => {
       this.peerOfflineTimer = null;
       if (this.busy && !this.mediaConnected()) this.set({ peerReconnecting: true });
@@ -1282,6 +1498,8 @@ export class CallEngine {
 
   private teardownMedia() {
     stopTones();
+    this.clearLinkRetry();
+    this.linkRetryAttempt = 0;
     this.dropMedia();
     this.stopWebRouteWatch?.();
     this.webSinkId = "";

@@ -41,12 +41,13 @@ export function isIosNativeVideoWrapper(userAgent: unknown): boolean {
 }
 
 /** Same fields as the FCM call_incoming data message (NATIVE_SPEC.md §1). */
-export function voipPayload(call: { id: string; callerId: string; video: boolean; expiresAt: number; caller: { name: string; photoUrl: string | null }; invitationId?: string|null; inviterId?:string; inviter?:{name:string;photoUrl:string|null} }, declineToken: string) {
+export function voipPayload(call: { id: string; callerId: string; video: boolean; expiresAt: number; caller: { name: string; photoUrl: string | null }; invitationId?: string|null; sessionSeq?:number; inviterId?:string; inviter?:{name:string;photoUrl:string|null} }, declineToken: string) {
   const callerId=call.inviterId??call.callerId;const caller=call.inviter??call.caller;
   return {
     type: "call_incoming",
     callId: call.id,
     invitationId: call.invitationId ?? "",
+    sessionSeq: String(call.sessionSeq ?? 0),
     callerId,
     callerName: caller.name,
     callerPhoto: caller.photoUrl?.startsWith("http") ? caller.photoUrl : "",
@@ -64,9 +65,9 @@ export function wireCalls(io: WsHub, isForeground: (userId: string) => boolean) 
   // The only call media: olcall (Pion on the OL droplet) with a per-role join token + OL coturn ICE. No p2p.
   const olcallBackend: CallMediaBackend = {
     provider: "olcall",
-    issue: async ({ callId, userId }) => {
-      const c = svc?.rtcCall(callId);
-      return c ? olcallMediaFor({ id: callId, callerId: c.callerId, calleeId: c.calleeId, link: c.link }, userId) : null;
+    issue: async ({ callId, userId, role }) => {
+      const c = svc?.rtcCall(callId, userId);
+      return c ? olcallMediaFor({ id: callId, callerId: c.callerId, calleeId: c.calleeId, link: c.link, role: c.role ?? role }, userId) : null;
     },
     close: (callId) => { rtc?.end(callId); rc?.end(callId); },
   };
@@ -205,19 +206,21 @@ export function attachCallHandlers(socket: Conn, authed: (ack: AckFn | undefined
     }),
   );
   // Call links (Donny, Nov 18 2026): create = no ring, no push, nobody joined; join = the tap is the consent, straight to Connecting.
-  socket.on("call:link", ({ peerId }: { peerId: string }, ack: AckFn = noop) =>
+  socket.on("call:link", ({ peerId, join: _join }: { peerId: string; join?: boolean }, ack: AckFn = noop) =>
+    // createLink is resolve-only in both modes: joining is always the separate, explicit call:join consent boundary.
     authed(ack, (uid) => void s().createLink(uid, peerId).then(ack, () => ack({ ok: false, error: "Couldn't create the call link" }))),
   );
-  socket.on("call:join", ({ callId, platform }: { callId: string; platform?: unknown }, ack: AckFn = noop) =>
-    authed(ack, (uid) => void ((callUser = uid), s().joinLink(callId, uid, socket.id, platform)).then(ack, () => ack({ ok: false, error: "Couldn't join the call" }))),
+  socket.on("call:join", ({ callId, platform, ring }: { callId: string; platform?: unknown; ring?: unknown }, ack: AckFn = noop) =>
+    // ring is explicit header video-icon intent; its absence is always a non-ringing durable-link join.
+    authed(ack, (uid) => void ((callUser = uid), s().joinLink(callId, uid, socket.id, platform, true, ring === true)).then(ack, () => ack({ ok: false, error: "Couldn't join the call" }))),
   );
   socket.on("call:revoke", ({ callId }: { callId: string }, ack: AckFn = noop) =>
     authed(ack, (uid) => void s().revoke(callId,uid).then(ack,()=>ack({ok:false,error:"Couldn't revoke the call link"}))),
   );
   // Link join screen (Donny t6067u): who is in the link's live room. Read-only.
   socket.on("call:room", ({ callId }: { callId: string }, ack: AckFn = noop) => authed(ack, (uid) => ack(s().room(callId, uid))));
-  socket.on("call:get", ({ callId }: { callId: string }, ack: AckFn = noop) =>
-    authed(ack, (uid) => void ((callUser = uid), s().get_(callId, uid, socket.id)).then(ack, () => ack({ ok: false, error: "Unavailable" }))),
+  socket.on("call:get", ({ callId, refreshMedia }: { callId: string; refreshMedia?: boolean }, ack: AckFn = noop) =>
+    authed(ack, (uid) => void ((callUser = uid), s().get_(callId, uid, socket.id, refreshMedia === true)).then(ack, () => ack({ ok: false, error: "Unavailable" }))),
   );
   // Mid-call relay login refresh (Donny, Oct 24 2026): a fresh 10-min TURN login for a live call this user is in, so a
   // relayed call never outlives its login (coturn re-checks expiry on every allocation Refresh). Nothing else changes.

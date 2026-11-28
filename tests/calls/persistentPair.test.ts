@@ -75,11 +75,11 @@ test("Start, Create Link, and reverse Create Link resolve one canonical pair roo
   } finally { s.dispose(); }
 });
 
-test("simultaneous opposite-direction entries share one room and exactly one invitation generation", async () => {
+test("simultaneous opposite-direction header entries share one room and exactly one invitation generation", async () => {
   const { s, events } = harness();
   try {
     const room = await s.createLink("a", "b"); assert.ok(room.ok); if (!room.ok) return;
-    const [a, b] = await Promise.all([s.joinLink(room.call.id, "a", "ca", "ios"), s.joinLink(room.call.id, "b", "cb", "android")]);
+    const [a, b] = await Promise.all([s.joinLink(room.call.id, "a", "ca", "ios", true, true), s.joinLink(room.call.id, "b", "cb", "android", true, true)]);
     assert.ok(a.ok && b.ok); assert.equal(a.ok && a.call.id, room.call.id); assert.equal(b.ok && b.call.id, room.call.id);
     const starts = events.filter((x) => x.event === "call:start"); const accepts = events.filter((x) => x.event === "call:accept");
     assert.equal(starts.length, 1); assert.equal(accepts.length, 1);
@@ -105,7 +105,7 @@ test("all native/web platform pairs enter the same room with fresh media on both
   }
 });
 
-test("aliases reject authoritatively after owner revoke; a new pair resolution gets a replacement canonical room", async () => {
+test("after owner revoke, pair-member aliases recover to one replacement while outside holders stay denied", async () => {
   const { s, rows } = harness();
   try {
     const first = await s.createLink("a", "b"); assert.ok(first.ok); if (!first.ok) return;
@@ -114,24 +114,24 @@ test("aliases reject authoritatively after owner revoke; a new pair resolution g
     const viaAlias = await s.joinLink(alias.id, "b", "cb"); assert.ok(viaAlias.ok); assert.equal(viaAlias.ok && viaAlias.call.id, first.call.id);
     assert.equal((await s.revoke(alias.id, "b")).ok, false, "non-owner cannot revoke");
     const revoked = await s.revoke(alias.id, "a"); assert.ok(revoked.ok);
-    assert.equal((await s.joinLink(first.call.id, "a", "ca2")).ok, false);
-    const oldAlias = await s.joinLink(alias.id, "a", "ca3"); assert.equal(oldAlias.ok, false); assert.equal(!oldAlias.ok && oldAlias.reason, "revoked");
-    const replacement = await s.createLink("b", "a"); assert.ok(replacement.ok);
-    assert.ok(replacement.ok && replacement.call.id !== first.call.id); assert.equal(replacement.ok && replacement.call.inviterId, "b");
-    assert.equal((await s.joinLink(alias.id, "a", "ca4")).ok, false, "an old alias never resolves to the replacement");
+    const recovered = await s.joinLink(first.call.id, "a", "ca2"); assert.ok(recovered.ok); if (!recovered.ok) return;
+    assert.notEqual(recovered.call.id, first.call.id);
+    const oldAlias = await s.joinLink(alias.id, "b", "cb3"); assert.ok(oldAlias.ok); assert.equal(oldAlias.ok && oldAlias.call.id, recovered.call.id);
+    const outside = await s.joinLink(alias.id, "c", "cc"); assert.equal(outside.ok, false); assert.equal(!outside.ok && outside.reason, "revoked");
+    assert.equal([...rows.values()].filter((r) => r.pairKey === "a:b" && !r.canonicalId && !r.revokedAt).length, 1);
   } finally { s.dispose(); }
 });
 
-test("stale Ack, Decline, and timeout cannot terminate a successor invitation or replacement link", async () => {
+test("stale Ack, Decline, and timeout cannot terminate a successor invitation or the durable link", async () => {
   const { s, rows, clock } = harness();
   try {
     const first = await s.start("a", "b", true, "ca"); assert.ok(first.ok); if (!first.ok) return;
     const old = first.call.invitationId!;
     assert.equal(s.ack(first.call.id, "b", randomUUID()).ok, false);
     assert.equal((await s.decline(first.call.id, "b", randomUUID())).ok, false);
-    await s.hangup(first.call.id, "a"); assert.ok(rows.get(first.call.id)?.revokedAt);
+    await s.hangup(first.call.id, "a"); assert.equal(rows.get(first.call.id)?.revokedAt, null);
     const second = await s.start("a", "b", true, "ca2"); assert.ok(second.ok); if (!second.ok) return;
-    assert.notEqual(second.call.id, first.call.id);
+    assert.equal(second.call.id, first.call.id);
     const current = second.call.invitationId!; assert.notEqual(current, old);
     (s as unknown as { timeout(id: string, invitation: string): void }).timeout(second.call.id, old);
     assert.equal(s.ack(second.call.id, "b", old).ok, false); assert.equal((await s.decline(second.call.id, "b", old)).ok, false);
@@ -139,25 +139,25 @@ test("stale Ack, Decline, and timeout cannot terminate a successor invitation or
     assert.equal(rec.invitation.id, current); assert.equal(rec.invitation.outcome, null);
     clock.now += 31_000; (s as unknown as { timeout(id: string, invitation: string): void }).timeout(second.call.id, current);
     await new Promise(setImmediate);
-    assert.equal(rec.invitation.outcome, "missed"); assert.equal(rec.phase, "ended"); assert.ok(rows.get(second.call.id)?.revokedAt);
-    assert.equal((await s.get_(second.call.id, "a")).ok, false);
+    assert.equal(rec.invitation.outcome, "missed"); assert.notEqual(rec.phase, "ended"); assert.equal(rows.get(second.call.id)?.revokedAt, null);
+    assert.equal((await s.get_(second.call.id, "a")).ok, true);
   } finally { s.dispose(); }
 });
 
-test("red-X Decline durably terminates the same pre-seeded link and rejects rejoin", async () => {
+test("red-X Decline ends only the invitation and the same link remains joinable", async () => {
   const { s, rows } = harness();
   try {
     const room = await s.start("a", "b", true, "ca"); assert.ok(room.ok); if (!room.ok) return;
     const declined = await s.decline(room.call.id, "b", room.call.invitationId!); assert.ok(declined.ok);
-    assert.equal(declined.ok && declined.call.phase, "ended"); assert.ok(rows.get(room.call.id)?.revokedAt);
-    const rejoin = await s.joinLink(room.call.id, "a", "ca2"); assert.equal(rejoin.ok, false);
-    assert.equal(!rejoin.ok && rejoin.reason, "revoked");
+    assert.notEqual(declined.ok && declined.call.phase, "ended"); assert.equal(rows.get(room.call.id)?.revokedAt, null);
+    const rejoin = await s.joinLink(room.call.id, "a", "ca2"); assert.ok(rejoin.ok);
+    assert.equal(rejoin.ok && rejoin.call.id, room.call.id);
     const replacement = await s.start("a", "b", true, "ca3"); assert.ok(replacement.ok);
-    assert.ok(replacement.ok && replacement.call.id !== room.call.id);
+    assert.ok(replacement.ok && replacement.call.id === room.call.id);
   } finally { s.dispose(); }
 });
 
-test("registration and Accept fail closed without media; retry and every full rejoin mint fresh credentials", async () => {
+test("registration fails closed; Accept notification failure does not block admission and every rejoin mints fresh credentials", async () => {
   const { s, issued, setHook } = harness();
   try {
     const room = await s.createLink("a", "b"); assert.ok(room.ok); if (!room.ok) return;
@@ -166,7 +166,7 @@ test("registration and Accept fail closed without media; retry and every full re
     setHook(async (event, id) => reply(event, id));
     const producer = await s.joinLink(room.call.id, "a", "ca"); assert.ok(producer.ok && producer.media);
     setHook(async (event, id) => event === "call:accept" ? { status: 0, legs: {} } : reply(event, id));
-    const answerFailed = await s.joinLink(room.call.id, "b", "cb"); assert.equal(answerFailed.ok, false); assert.equal(s.isBusy("b"), false);
+    const answerFailed = await s.joinLink(room.call.id, "b", "cb"); assert.ok(answerFailed.ok && answerFailed.media); assert.equal(s.isBusy("b"), true);
     setHook(async (event, id) => reply(event, id));
     const answered = await s.joinLink(room.call.id, "b", "cb"); assert.ok(answered.ok && answered.media);
     const firstToken = producer.ok && producer.media?.token;
@@ -198,9 +198,12 @@ test("owner revoke linearizes with an in-flight join and leaves no occupant or r
     const joining = s.joinLink(room.call.id, "a", "ca");
     await new Promise((resolve) => setImmediate(resolve));
     const revoking = s.revoke(room.call.id, "a"); release(reply("call:link", room.call.id));
-    await joining; const revoked = await revoking; assert.ok(revoked.ok);
-    assert.equal(s.isBusy("a"), false); assert.equal(s.rtcCall(room.call.id), null);
-    const after = await s.joinLink(room.call.id, "a", "ca2"); assert.equal(after.ok, false); assert.equal(!after.ok && after.reason, "revoked");
+    const joined = await joining; const revoked = await revoking; assert.ok(revoked.ok);
+    assert.equal(s.isBusy("a"), false, JSON.stringify({ joined, revoked })); assert.equal(s.rtcCall(room.call.id), null);
+    assert.equal((s as any).calls.get(room.call.id).link.joined.size, 0);
+    setHook(async (event, id) => reply(event, id));
+    const after = await s.joinLink(room.call.id, "a", "ca2"); assert.ok(after.ok); assert.notEqual(after.ok && after.call.id, room.call.id);
+    const outside = await s.joinLink(room.call.id, "c", "cc"); assert.equal(outside.ok, false); assert.equal(!outside.ok && outside.reason, "revoked");
   } finally { s.dispose(); }
 });
 

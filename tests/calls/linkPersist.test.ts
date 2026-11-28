@@ -35,8 +35,9 @@ test("a link made before a restart is joinable after it (boot restore), empty, b
     assert.equal(ev.filter((e) => e === "call:link").length, 2); // re-registered with the call server on each tap
     b.hangup(r.call.id, "u2"); // leave
     const j3 = await b.joinLink(r.call.id, "u2", "c2b"); assert.ok(j3.ok); // rejoin the same link
-    // outsiders still cannot see it
-    assert.equal((await b.get_(r.call.id, "u3")).ok, false);
+    // A signed-in holder outside the pair can resolve the capability, but receives no media before joining.
+    const outside = await b.get_(r.call.id, "u3");
+    assert.equal(outside.ok, true); if (outside.ok) { assert.equal(outside.call.id, r.call.id); assert.equal(outside.media, null); }
   } finally { b.dispose(); }
 });
 

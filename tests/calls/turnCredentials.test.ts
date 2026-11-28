@@ -51,7 +51,9 @@ test("CallService hands TURN configuration only to authenticated live-call parti
     const start = await withTurn.start("caller", "callee", false);
     if (!start.ok) throw new Error(start.error);
     assert.deepEqual(start.media?.iceServers?.[0]?.urls, TURN_URLS);
-    assert.equal((await withTurn.get_(start.call.id, "stranger")).ok, false, "non-participant received call media");
+    const holder = await withTurn.get_(start.call.id, "stranger");
+    assert.equal(holder.ok, true, "an authorized signed-in holder may resolve the durable link");
+    assert.equal(holder.ok ? holder.media : null, null, "a holder receives no call media before joining");
   } finally {
     withTurn.dispose();
   }

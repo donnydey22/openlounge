@@ -39,6 +39,8 @@ test("join as browser, TURN-only ICE from joined, offer/candidates out, answer/c
   assert.deepEqual(got.map((m) => [m.kind, m.gen]), [["answer", 1], ["candidate", 1]]);
   sig.mediaState(true, false);
   assert.deepEqual(ws.sent.at(-1), { t: "media", state: { muted: true, video: "inactive", rotation: 0, screencast: "inactive", lowBattery: false } });
+  assert.equal(sig.requestKeyframe("join"), true);
+  assert.deepEqual(ws.sent.at(-1), { t: "keyframe", reason: "join" });
   // socket drop: resumes the same leg with the resume key
   ws.onclose?.();
   await new Promise((r) => setTimeout(r, 600));
@@ -64,5 +66,20 @@ test("the other side's media state (server 'media' frame) reaches onPeerMedia: M
   socks[0].push({ t: "media", state: { muted: true, video: "inactive" } });
   socks[0].push({ t: "media" }); // no state: ignored
   assert.deepEqual(seen.map((s) => [s.muted, s.video]), [[false, "active"], [true, "inactive"]]);
+  sig.close();
+});
+
+
+test("a socket close before joined reports ws-closed-before-media for the bounded link retry", async () => {
+  const socks: FakeWS[] = []; const early: string[] = [];
+  const sig = new OlcallSignaling({ provider: "olcall", url: "wss://turn.openlounge.app/v1/call", token: "tok" } as never, {
+    callId: "call-early", createSocket: (u) => { const w = new FakeWS(u); socks.push(w); return w as never; },
+    onEarlyClose: (detail) => early.push(detail),
+  });
+  const joining = sig.connect();
+  await new Promise((r) => setTimeout(r, 5));
+  socks[0].onclose?.();
+  await assert.rejects(joining, /socket closed before joined/);
+  assert.deepEqual(early, ["ws-closed-before-media"]);
   sig.close();
 });

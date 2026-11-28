@@ -279,6 +279,8 @@ export interface CallInfo {
   inviteeId?: string;
   invitationStartedAt?: number | null;
   invitationOutcome?: CallOutcome | null;
+  /** Monotonic room generation; prevents a prior session's terminal frame from ending a new ring. */
+  sessionSeq?: number;
   roomRevoked?: boolean;
   revokedAt?: number | null;
   caller: CallPeer;

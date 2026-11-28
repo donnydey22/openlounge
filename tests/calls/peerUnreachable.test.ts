@@ -52,16 +52,20 @@ after(async () => {
   await app?.close();
 });
 
-test("callee vanishes right after answering, before any audio → ends ~CALL_UNREACHABLE_MS later as peer_unreachable", async () => {
+test("callee vanishes right after answering → no peer_unreachable teardown; caller stays joined through reconnect grace", async () => {
   const r = await A.client.req("call:start", { peerId: id(B) });
   assert.ok(r.ok, JSON.stringify(r));
   assert.ok((await B.client.req("call:accept", { callId: r.call.id })).ok);
   B.client.close();
-  const end = await waitFor(() => got.find((e) => e.ev === "call:state" && e.data.call.id === r.call.id && e.data.call.phase === "ended"), 5000);
-  assert.equal(end.data.reason, "peer_unreachable");
-  assert.equal(end.data.by, id(B));
-  assert.equal(end.data.call.outcome, "completed");
+  const offline = await waitFor(() => got.find((e) => e.ev === "call:peer" && e.data.callId === r.call.id && e.data.userId === id(B) && e.data.online === false), 5000);
+  assert.equal(offline.data.left, undefined);
+  await sleep(1200);
+  assert.equal(got.some((e) => e.ev === "call:state" && e.data.call.id === r.call.id && e.data.call.phase === "ended" && e.data.reason === "peer_unreachable"), false);
+  const current = await A.client.req("call:get", { callId: r.call.id });
+  assert.equal(current.ok, true); assert.equal(current.call.phase, "active");
   await reloginB();
+  assert.ok((await A.client.req("call:hangup", { callId: r.call.id })).ok);
+  assert.ok((await B.client.req("call:hangup", { callId: r.call.id })).ok);
 });
 
 test("once first audio was reported, a drop keeps the normal reconnect grace (no early end)", async () => {

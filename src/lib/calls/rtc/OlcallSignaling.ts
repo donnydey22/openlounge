@@ -17,6 +17,8 @@ export interface OlcallSignalingOpts {
   /** the other side's mute / camera state, relayed by the call server ("media" frame) */
   onPeerMedia?(state: { muted?: boolean; video?: string }): void;
   onBye?(detail: string): void;
+  /** The join socket closed before the relay acknowledged this leg. */
+  onEarlyClose?(detail: string): void;
   log?(ev: string, d?: Record<string, unknown>): void;
   /** test seam */
   createSocket?(url: string): WebSocket;
@@ -122,8 +124,10 @@ export class OlcallSignaling implements RtcSocket {
     if (!this.t.joined || !this.resumeKey || this.resumes >= 6) {
       this.o.log?.("olcall-socket-lost", { joined: !!this.t.joined, resumes: this.resumes });
       this.shut();
-      if (!this.t.joined) this.joinedReject(new Error("socket closed before joined"));
-      else { this.emit({ kind: "bye" }); this.o.onBye?.("socket-lost"); }
+      if (!this.t.joined) {
+        this.o.onEarlyClose?.("ws-closed-before-media");
+        this.joinedReject(new Error("socket closed before joined"));
+      } else { this.emit({ kind: "bye" }); this.o.onBye?.("socket-lost"); }
       return;
     }
     const n = ++this.resumes;
@@ -138,6 +142,11 @@ export class OlcallSignaling implements RtcSocket {
   }
   private send(f: Frame) { if (!this.t.joined || !this.raw(f)) this.outbox.push(f); }
   private flush() { const q = this.outbox.splice(0); for (const f of q) if (!this.raw(f)) this.outbox.push(f); if (this.lastMedia) this.raw(this.lastMedia); }
+
+  /** Ask the relay to have the peer encode a fresh keyframe for this join. */
+  requestKeyframe(reason: "join" = "join"): boolean {
+    return this.raw({ t: "keyframe", reason });
+  }
 
   /** Tell the server (and through it the other side) this leg's mute / camera state. Local only otherwise. */
   mediaState(muted: boolean, videoOn: boolean) {

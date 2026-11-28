@@ -16,7 +16,7 @@ import { useApp } from "@/components/AppProvider";
 import { TopBar } from "@/components/TopBar";
 import { Avatar } from "@/components/Avatar";
 import { foldCalls } from "@/lib/calls/history";
-import { startCall } from "@/components/calls/CallProvider";
+import { joinCallLink } from "@/components/calls/CallProvider";
 import { displayUser, useDeletedIds } from "@/lib/userDisplay";
 import { formatListTime, useClockTick } from "@/lib/time";
 import { cn } from "@/lib/utils";
@@ -129,7 +129,7 @@ export default function CallsPage() {
                     type="button"
                     data-testid="calls-tile-call"
                     aria-label={`Video call ${p.name}`}
-                    onClick={() => startCall({ id: p.id, name: p.name, color: p.color, photoUrl: p.photoUrl ?? null, username: p.username }, true)}
+                    onClick={() => void joinCallLink(p.id)}
                     className="grid h-11 w-11 place-items-center rounded-full bg-emerald-500 text-white transition active:scale-90"
                   >
                     <Video className="h-5 w-5" />
@@ -220,19 +220,9 @@ export default function CallsPage() {
                     disabled={!p}
                     data-testid="calls-row-call"
                     aria-label={`Video call ${name}`}
-                    onClick={() =>
-                      p &&
-                      startCall(
-                        {
-                          id: p.id,
-                          name: p.name,
-                          color: p.color,
-                          photoUrl: p.photoUrl ?? null,
-                          username: p.username,
-                        },
-                        true,
-                      )
-                    }
+                    onClick={() => {
+                      if (p) void joinCallLink(p.id);
+                    }}
                     className="grid h-11 w-11 shrink-0 place-items-center rounded-full text-emerald-400 transition hover:bg-emerald-500/10 active:scale-90 disabled:opacity-40"
                   >
                     <Video className="h-5 w-5" />

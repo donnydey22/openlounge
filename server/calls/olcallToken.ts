@@ -42,11 +42,14 @@ export function olcallSecret(env: Env = process.env): Buffer | null {
 
 export interface OlcallCallRef {
   id: string; callerId: string; calleeId: string; callerPlatform?: string; calleePlatform?: string; link?: boolean;
+  /** The server-assigned relay slot, including a non-pair holder borrowing a free slot. */
+  role?: OlcallRole;
 }
 
-/** Participant check only: there is no switch and no other media path. */
+/** Pair calls remain participant-only; durable links additionally admit a holder with a server-assigned slot. */
 export function olcallEligible(call: OlcallCallRef | null | undefined, userId: string): boolean {
-  return !!call?.id && !!call.callerId && !!call.calleeId && (userId === call.callerId || userId === call.calleeId);
+  return !!call?.id && !!call.callerId && !!call.calleeId &&
+    (userId === call.callerId || userId === call.calleeId || !!(call.link && call.role));
 }
 
 /**
@@ -60,7 +63,7 @@ export function olcallMediaFor(call: OlcallCallRef | null | undefined, userId: s
   if (!secret) return null;
   // Every join (ring call or always-alive link) gets the short per-join OLCALL_TOKEN_TTL_S token, minted at each tap.
   const exp = Math.floor(now / 1000) + OLCALL_TOKEN_TTL_S;
-  const role: OlcallRole = userId === call!.callerId ? "caller" : "callee";
+  const role: OlcallRole = userId === call!.callerId ? "caller" : userId === call!.calleeId ? "callee" : call!.role!;
   const turn = mintTurnIceServers(call!.id, userId, { secret: env.OLCALL_TURN_SECRET ?? null }) ?? [];
   return {
     provider: "olcall", url, token: signOlcallToken(secret, { callId: call!.id, userId, role, exp, ...(call!.link ? { link: true as const } : {}) }), callId: call!.id, expiresAt: exp,

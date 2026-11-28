@@ -33,7 +33,7 @@ test("busy: a live-map entry for an ended or missing call never makes the next d
   } finally { s.dispose(); }
 });
 
-test("busy: a lost invitation timer becomes missed and terminates only that pre-seeded link", async () => {
+test("busy: a lost invitation timer becomes missed without terminating the durable link", async () => {
   const clock = { now: 1_700_000_000_000 }, logs: string[] = [];
   const s = svc(clock, { logs });
   try {
@@ -42,11 +42,11 @@ test("busy: a lost invitation timer becomes missed and terminates only that pre-
     const other = await s.start("x", "b", false, "cx"); assert.ok(other.ok); if (other.ok) await s.hangup(other.call.id, "x");
     const rec = (s as any).calls.get(a.call.id); clearTimeout(rec.timer); rec.timer = null; // simulate a lost ring timer
     clock.now += 51_000; s._sweep();
-    assert.equal(rec.phase, "ended"); assert.equal(rec.outcome, "missed");
+    assert.notEqual(rec.phase, "ended"); assert.equal(rec.outcome, "missed");
     assert.equal(rec.invitation.outcome, "missed"); assert.ok(logs.includes("call ring timeout"));
     await s.hangup(a.call.id, "a");
     const ok = await s.start("a", "b", false, "ca2"); assert.ok(ok.ok, JSON.stringify(ok));
-    assert.ok(ok.ok && ok.call.id !== a.call.id, "the next ring resolves a replacement link");
+    assert.ok(ok.ok && ok.call.id === a.call.id, "the next ring reuses the durable link");
     assert.equal(ok.ok && s.rtcCall(ok.call.id)?.link, true);
   } finally { s.dispose(); }
 });
@@ -58,7 +58,7 @@ test("busy: an active call is never cleared by the stale check, however long", a
     const a = await s.start("a", "b", false, "ca"); assert.ok(a.ok); if (!a.ok) return;
     await s.accept(a.call.id, "b", "cb");
     clock.now += 600_000;
-    const r = await s.start("x", "b", false, "cx"); assert.equal((r as any).reason, "busy");
+    const r = await s.start("x", "b", false, "cx"); assert.ok(r.ok, "the new join is admitted and the busy peer only skips its notification");
     assert.equal((s as any).calls.get(a.call.id).phase, "active");
   } finally { s.dispose(); }
 });

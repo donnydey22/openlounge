@@ -51,7 +51,7 @@ test("PushKit token: auth required, validated, stored, removable", async () => {
   assert.equal((await sql("SELECT 1 FROM voip_tokens WHERE token = $1", [t])).length, 0);
 });
 
-test("decline from the native notification over HTTP; status endpoint is participant-only", async () => {
+test("decline from the native notification over HTTP; status resolves for holders but Decline remains pair-only", async () => {
   const s = await A.client.req("call:start", { peerId: id(B) });
   assert.equal(s.ok, true, JSON.stringify(s));
   const callId = s.call.id as string;
@@ -59,13 +59,17 @@ test("decline from the native notification over HTTP; status endpoint is partici
   assert.equal(g.status, 200);
   assert.match(g.data.call.phase, /^(calling|ringing)$/);
   assert.equal(g.data.token, undefined); // never a LiveKit token here
-  assert.equal((await api(app.base, `/api/calls/${callId}`, undefined, { token: tok(D) })).status, 404);
+  const holder = await api(app.base, `/api/calls/${callId}`, undefined, { token: tok(D) });
+  assert.equal(holder.status, 200);
+  assert.equal(holder.data.call.id, callId);
+  assert.equal(holder.data.token, undefined, "holder resolution issues no media credential");
   assert.equal((await api(app.base, `/api/calls/${callId}/decline`, {}, { token: tok(D) })).status, 404);
   const d = await api(app.base, `/api/calls/${callId}/decline`, {}, { token: tok(B) });
   assert.equal(d.status, 200, JSON.stringify(d.data));
   const after_ = await api(app.base, `/api/calls/${callId}`, undefined, { token: tok(B) });
-  assert.equal(after_.data.call.phase, "ended");
+  assert.equal(after_.data.call.phase, "calling");
   assert.equal(after_.data.call.outcome, "declined");
+  await A.client.req("call:hangup", { callId });
   assert.equal((await api(app.base, `/api/calls/../../etc`, undefined, { token: tok(B) })).status, 404);
 });
 
@@ -125,7 +129,8 @@ test("APNs provider token: ES256 JWT with kid/iss, cached ~50 min", async () => 
 test("Calls tab: call:history lists my call service messages newest first with peers; blocks hide them", async () => {
   const h = await A.client.req("call:history", {});
   assert.equal(h.ok, true);
-  assert.ok(h.calls.length >= 2, JSON.stringify(h));
+  assert.ok(h.calls.length >= 1, JSON.stringify(h));
+  assert.equal(new Set(h.calls.map((m: any) => m.call.id)).size, h.calls.length, "one aggregated bubble per durable room");
   assert.ok(h.calls.every((m: any) => m.kind === "call" && m.call));
   assert.ok(h.calls[0].createdAt >= h.calls[h.calls.length - 1].createdAt);
   assert.equal(h.peers[id(B)].name, "Bea");
