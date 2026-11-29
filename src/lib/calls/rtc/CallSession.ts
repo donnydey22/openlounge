@@ -33,6 +33,18 @@ export interface CallSessionOpts {
   relayOnly?: boolean;
 }
 
+/** Join-sequence timing probe (Donny t6289u): getStats poll cadence and how long it watches after connect. */
+export const STATS_POLL_MS = 100;
+export const TIMING_WATCH_MS = 10_000;
+
+/** Selected candidate pair from a stats report: transport.selectedCandidatePairId, else the nominated succeeded pair. */
+export function selectedPair(report: RTCStatsReport | Map<string, any>): any | null {
+  const rows = [...(report as Map<string, any>).values()];
+  const transport = rows.find((r) => r.type === "transport" && r.selectedCandidatePairId);
+  if (transport) return (report as Map<string, any>).get(transport.selectedCandidatePairId) ?? null;
+  return rows.find((r) => r.type === "candidate-pair" && (r.selected || (r.nominated && r.state === "succeeded"))) ?? null;
+}
+
 type Incoming = { callId: string; gen: number; kind: string; sdp?: string; candidate?: RTCIceCandidateInit | null };
 
 export class CallSession {
@@ -54,6 +66,9 @@ export class CallSession {
   private videoTx: RTCRtpTransceiver | null = null;
   private localStream: MediaStream | null = null;
   private localVideo: MediaStreamTrack | null = null;
+  /** Wall-clock marks of the join sequence (first occurrence per connect epoch); read by telemetry and the browser matrix. */
+  readonly t: Record<string, number> = {};
+  private probe: ReturnType<typeof setTimeout> | null = null;
 
   constructor(private socket: RtcSocket, private o: CallSessionOpts) {
     this.recovery = new NetworkRecovery({
@@ -75,6 +90,7 @@ export class CallSession {
 
   /** Resolves when ICE first connects. Rejects with CallFailure (local failures reject before any transport work). */
   async start(): Promise<void> {
+    this.mark("start");
     this.setPhase("permission");
     this.setPhase("device-open");
     const track = await this.audio.open(); // CallFailure(permission|device) propagates; no TURN, no restart
@@ -83,6 +99,7 @@ export class CallSession {
     const ice = this.o.iceServers ? await this.o.iceServers() : this.o.media.iceServers;
     if ((this.phase as SessionPhase) === "closed") throw new CallFailure("session", "closed");
     const pc = this.newPeer(ice);
+    this.mark("pcCreated");
     const stream = new MediaStream([track]);
     pc.addTrack(track, stream);
     // One video m-line from the start (caller offers it; callee flips it to sendrecv) so the camera can be turned on
@@ -91,6 +108,7 @@ export class CallSession {
     // a camera that came up while the ICE servers were awaited (setVideoTrack before the PC existed) rides from the start
     if (this.videoTx && this.localVideo) await this.videoTx.sender.replaceTrack(this.localVideo);
     this.localStream = stream;
+    this.mark("tracksAttached"); // audio sendrecv + (caller) video sendrecv, before any SDP exists
     this.socket.on("rtc:signal", this.onSignal);
     if (typeof window !== "undefined") window.addEventListener("online", this.onlineH);
     const connected = new Promise<void>((res, rej) => { this.connectedResolve = res; this.connectedReject = rej; });
@@ -111,6 +129,8 @@ export class CallSession {
     pc.oniceconnectionstatechange = () => {
       const st = pc.iceConnectionState;
       this.o.log?.("ice-state", { st, gen: this.gen });
+      if (st === "checking") this.mark("iceChecking");
+      if (st === "connected" || st === "completed") this.mark("iceConnected");
       if (st === "connected" || st === "completed") {
         this.setPhase("media-running");
         if (this.o.role === "caller" && !this.turnLeaseTimer) this.scheduleTurnLease();
@@ -123,7 +143,7 @@ export class CallSession {
       this.recovery.onTransportState(st);
     };
     pc.onconnectionstatechange = () => {
-      if (pc.connectionState === "connected") this.recovery.onConnected();
+      if (pc.connectionState === "connected") { this.mark("dtlsConnected"); this.recovery.onConnected(); this.watch(pc); }
     };
     this.pc = pc;
     return pc;
@@ -142,6 +162,7 @@ export class CallSession {
       const offer = await pc.createOffer(restart ? { iceRestart: true } : {});
       if (this.pc !== pc) return;
       await pc.setLocalDescription(offer);
+      this.mark("localOffer");
       await this.send("offer", { sdp: pc.localDescription?.sdp ?? offer.sdp });
     })().finally(() => { this.offerTask = null; });
     return this.offerTask;
@@ -179,6 +200,7 @@ export class CallSession {
           pc.setConfiguration({ ...pc.getConfiguration(), ...(fresh?.ok && fresh.config ? { iceServers: fresh.config.iceServers } : {}), iceTransportPolicy: relayOnly ? "relay" : "all" });
         }
         await pc.setRemoteDescription({ type: "offer", sdp: m.sdp });
+        this.mark("remoteOffer");
         this.remoteSet = true;
         if (!this.videoTx) {
           this.videoTx = pc.getTransceivers().find((t) => t.receiver.track?.kind === "video") ?? null;
@@ -189,12 +211,14 @@ export class CallSession {
         }
         await this.flushCands();
         await pc.setLocalDescription(await pc.createAnswer());
+        this.mark("localAnswer");
         await this.send("answer", { sdp: pc.localDescription?.sdp });
         this.recovery.armFirstConnect();
         return;
       case "answer":
         if (this.o.role !== "caller" || !m.sdp || pc.signalingState !== "have-local-offer") return;
         await pc.setRemoteDescription({ type: "answer", sdp: m.sdp });
+        this.mark("remoteAnswer");
         this.remoteSet = true;
         await this.flushCands();
         this.recovery.armFirstConnect();
@@ -232,6 +256,41 @@ export class CallSession {
     this.remoteSet = false;
     if (this.o.role === "caller") await this.sendOffer(true);
     else await this.send("restart", {});
+  }
+
+  private mark(k: string) { if (this.t[k] === undefined) this.t[k] = Date.now(); }
+
+  /** Read-only join timing after connectionState "connected": selected pair's first STUN response, first inbound audio
+   *  packet, first decoded audio energy. Logs one "rtc-timing" line per connect epoch. Never changes transport. */
+  private watch(pc: RTCPeerConnection) {
+    if (this.probe || typeof pc.getStats !== "function") return;
+    const from = Date.now();
+    const tick = async () => {
+      this.probe = null;
+      if (this.pc !== pc || this.phase === "closed") return;
+      let pair: any = null, audio: any = null;
+      try {
+        const rep = await pc.getStats();
+        pair = selectedPair(rep);
+        audio = [...(rep as unknown as Map<string, any>).values()].find((r) => r.type === "inbound-rtp" && r.kind === "audio");
+      } catch { /* stats unavailable: timing only */ }
+      if (this.pc !== pc || (this.phase as SessionPhase) === "closed") return;
+      if (pair && (pair.responsesReceived ?? 0) > 0) this.mark("pairResponse");
+      if (pair && (pair.bytesReceived ?? 0) > 0) this.mark("pairBytes");
+      if (audio && (audio.packetsReceived ?? 0) > 0) this.mark("firstAudioPacket");
+      if (audio && ((audio.totalAudioEnergy ?? 0) > 0 || (audio.audioLevel ?? 0) > 0)) this.mark("firstAudioHeard");
+      const done = this.t.pairResponse !== undefined && this.t.firstAudioPacket !== undefined && this.t.firstAudioHeard !== undefined;
+      if (done || Date.now() - from >= TIMING_WATCH_MS) { this.o.log?.("rtc-timing", this.timing()); return; }
+      this.probe = setTimeout(() => void tick(), STATS_POLL_MS);
+    };
+    this.probe = setTimeout(() => void tick(), 0);
+  }
+
+  /** Join-sequence marks as ms after start(). */
+  timing(): Record<string, number> {
+    const s = this.t.start ?? 0; const out: Record<string, number> = {};
+    for (const [k, v] of Object.entries(this.t)) out[k] = v - s;
+    return out;
   }
 
   /** Refresh a 600s TURN allocation credential before expiry; transport maintenance, not a local-media fallback. */
@@ -278,6 +337,7 @@ export class CallSession {
     this.phase = "closed";
     this.o.onPhase?.("closed");
     if (this.turnLeaseTimer) clearTimeout(this.turnLeaseTimer); this.turnLeaseTimer = null;
+    if (this.probe) clearTimeout(this.probe); this.probe = null;
     this.recovery.stop();
     this.socket.off("rtc:signal", this.onSignal);
     if (typeof window !== "undefined") window.removeEventListener("online", this.onlineH);

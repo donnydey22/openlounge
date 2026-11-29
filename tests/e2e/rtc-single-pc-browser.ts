@@ -68,6 +68,6 @@ import { RcRelay } from "../../server/calls/rcRelay";
 
     if(a.peer!==pa||b.peer!==pb) throw Error("ICE restart replaced PC");
     if(errors.length) throw Error("RTC errors: "+errors.join(","));
-    return {synthetic:true, physicalDeviceTest:false,states:[a.state,b.state],slotCounts,errors,stats,afterRestartStats:after,selected,peerCreations,acceleratedTurnRenewals:renewals,syntheticOnlineIceRestart:true};
+    return {synthetic:true, physicalDeviceTest:false,timing:{a:a.timing(),b:b.timing()},states:[a.state,b.state],slotCounts,errors,stats,afterRestartStats:after,selected,peerCreations,acceleratedTurnRenewals:renewals,syntheticOnlineIceRestart:true};
   } finally {window.setTimeout=originalTimeout;if(timer)clearInterval(timer);v?.stop();console.log("final",a.peer?.signalingState,b.peer?.signalingState,a.peer?.iceConnectionState,b.peer?.iceConnectionState,JSON.stringify(errors),JSON.stringify([a.peer,b.peer].map(p=>({gathering:p?.iceGatheringState,candidates:(p?.localDescription?.sdp.match(/a=candidate/g)??[]).length}))));a.close();b.close();}
 };

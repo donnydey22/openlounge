@@ -18,5 +18,5 @@ try{
  await page.addScriptTag({path:bundle});
  const result=await page.evaluate(()=>globalThis.runRtcMatrix());
  if(process.env.RTC_MATRIX_RESULT_FILE) await fs.writeFile(process.env.RTC_MATRIX_RESULT_FILE,JSON.stringify(result,null,2));
- console.log(JSON.stringify({synthetic:true,physicalDeviceTest:false,states:result.states,slotCounts:result.slotCounts,errors:result.errors}));
+ console.log(JSON.stringify({synthetic:true,physicalDeviceTest:false,timing:result.timing,states:result.states,slotCounts:result.slotCounts,errors:result.errors}));
 }finally{await browser.close();await fs.rm(dir,{recursive:true,force:true})}
