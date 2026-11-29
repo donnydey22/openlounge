@@ -34,3 +34,23 @@ test("the first remote frame returns the stage to the call timer", () => {
   assert.doesNotMatch(html, /Connecting video|Waiting for|left/);
   assert.match(html, /0:0[45]/);
 });
+
+// Must-pass (Donny 12:54 MST Nov 29): no standalone "Connecting…" screen on any of the three entry paths — the DM header
+// video call (caller ringing, then the accepted ring), the ➕ middle link and the shared link — and each lands in the
+// in-room UI (self-view, room controls). Display only: the engine FSM is unchanged.
+import { inRoomUi, ringPulse, statusText } from "../../src/components/calls/stageStatus";
+test("no Connecting… screen on any entry path; every live state is the in-room UI", () => {
+  const header = (p: Partial<CallSnapshot>) => base({ call: { ...base({}).call!, link: false }, ...p });
+  for (const s of [
+    header({ ui: "outgoing", connectedAt: null }), header({ ui: "connecting", connectedAt: null }), header({ ui: "active", connectedAt: null }),
+    base({ ui: "connecting", connectedAt: null }), base({ ui: "connecting", connectedAt: null, peerPresent: true }), base({ ui: "active", connectedAt: null }),
+  ]) {
+    assert.notEqual(statusText(s), "Connecting…", `${s.ui} link=${s.call!.link}`);
+    assert.ok(inRoomUi(s.ui), String(s.ui));
+  }
+  assert.equal(statusText(header({ ui: "outgoing", connectedAt: null })), "Ringing Sam…");
+  assert.equal(statusText(header({ ui: "connecting", connectedAt: null })), "Waiting for Sam…");
+  assert.equal(statusText(base({ ui: "connecting", connectedAt: null })), "Waiting for Sam…");
+  assert.ok(!ringPulse("connecting") && !ringPulse("active") && ringPulse("outgoing"));
+  assert.ok(!inRoomUi("ended") && !inRoomUi("incoming"));
+});

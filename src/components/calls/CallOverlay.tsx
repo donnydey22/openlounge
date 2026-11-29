@@ -16,7 +16,7 @@ import { baoTone } from "@/lib/calls/baoTone";
 import { AudioRouteButton, RouteNotice } from "./AudioRouteButton";
 import { LinkRoom } from "./LinkRoom";
 import { LinkJoin } from "./LinkJoin";
-import { CallStageStatus, statusText } from "./stageStatus";
+import { CallStageStatus, inRoomUi, ringPulse, statusText } from "./stageStatus";
 import css from "./calls.module.css";
 
 /** iPhone app video: show the local self-view this long after connect when the other side has no camera. */
@@ -346,7 +346,7 @@ function Incoming({ s }: { s: CallSnapshot }) {
           >
             <Video className="h-8 w-8" />
           </button>
-          <span className="text-[13px] font-medium text-white/85" data-testid="call-accept-label">{pending === "accept" ? "Connecting…" : "Accept"}</span>
+          <span className="text-[13px] font-medium text-white/85" data-testid="call-accept-label">{pending === "accept" ? "Joining…" : "Accept"}</span>
         </div>
       </div>
       {replies && (
@@ -437,7 +437,7 @@ export function CallOverlay() {
   // pre-video screen) and your camera stays a PiP. iPhone app-owned video keeps its layout record contract.
   const video = s.nativeVideo ? active && (s.remoteCam || s.camOn) && (s.remoteCam || nativeGrace) : active && s.remoteCam && (!s.call?.link || s.peerPresent);
   // your own camera as a PiP from the first tap of a video ring (Ringing <name>…) and whenever their camera is off
-  const selfPip = !s.nativeVideo && (active || s.ui === "outgoing") && s.camOn && !s.remoteCam;
+  const selfPip = !s.nativeVideo && inRoomUi(s.ui) && s.camOn && !s.remoteCam;
   // Ringing → video crossfade: "on" (curtain over the stage) → "fading" (first frame painted) → "off".
   const [curtain, setCurtain] = useState<"on" | "fading" | "off">("on");
   // the big tile has a feed attached: the curtain fallback timer only runs from here (see BigVideo onAttached)
@@ -623,8 +623,9 @@ export function CallOverlay() {
         {/* center: avatar, name, status */}
         <div className={cn("flex min-h-0 flex-1 flex-col items-center justify-center gap-3 px-6 text-center", showStage && "justify-start pt-2", css.controls, ctlHidden && css.controlsHidden)}>
           {!showStage && (
-            <div className={cn(css.rings, s.ui === "connecting" && css.connectingPulse, "[@media(max-height:560px)]:scale-75")} data-testid="call-rings">
-              {(ringing || s.ui === "connecting") && (
+            <div className={cn(css.rings, "[@media(max-height:560px)]:scale-75")} data-testid="call-rings">
+              {/* in-room (Donny 12:54): only a ring pulses; an accepted call is the room, not a pulsing Connecting card */}
+              {ringPulse(s.ui) && (
                 <>
                   <span className={css.ring} />
                   <span className={css.ring} />
