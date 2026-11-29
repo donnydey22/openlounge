@@ -69,7 +69,7 @@ export function linkHarness(initialHook?: LinkHook) {
       revoke: async (id, ownerId, revokedAt) => {
         const requested = rows.get(id); const found = requested ? canonical(requested) : undefined;
         if (!found || found.ownerId !== ownerId || found.revokedAt) return null;
-        const next = { ...found, revokedAt, revokedBy: ownerId }; rows.set(next.id, next); return copy(next);
+        const next = { ...found, revokedAt, revokedBy: ownerId, revokeReason: "owner" }; rows.set(next.id, next); return copy(next);
       },
       terminate: async () => { terminations++; return null; },
     },

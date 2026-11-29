@@ -60,6 +60,8 @@ export const CALL_TOKEN_TTL_S = num("CALL_TOKEN_TTL_S", 180);
 /** ended calls answer call:get ("Call ended") — and keep the webhook guard armed — for a while: longer than a
  *  LiveKit-refreshed token stays valid (10 min) plus LiveKit's 1 min clock leeway */
 const ENDED_KEEP_MS = 12 * 60_000;
+/** An Accept younger than this may still be opening its media leg; older and still Answering = never reached media. */
+const ACCEPT_MEDIA_GRACE_MS = num("CALL_ACCEPT_MEDIA_GRACE_MS", 1_500);
 const METRIC_KEEP = 500;
 
 /** one 5 s audio report from a participant's client (what THEY receive / send) */
@@ -116,6 +118,8 @@ export interface CallLinkRow {
   id: string; callerId: string; calleeId: string; createdAt: number;
   ownerId: string; pairKey: string; canonicalId?: string | null; requestedId?: string;
   revokedAt?: number | null; revokedBy?: string | null;
+  /** Why the row was revoked: "owner" (deliberate, denies everyone). Ring endings never revoke (migration 041). */
+  revokeReason?: string | null;
 }
 
 interface InvitationRec {
@@ -157,6 +161,7 @@ interface CallRec {
   pairKey: string;
   revokedAt?: number | null;
   revokedBy?: string | null;
+  revokeReason?: string | null;
   invitation?: InvitationRec | null;
   /** The call server's latest leg snapshots (olcall/server/states.go). call:state relays only these. */
   fsm: { caller?: OlcallLegSnapshot; callee?: OlcallLegSnapshot };
@@ -579,11 +584,27 @@ export class CallService {
   }
 
   private deadLink(c:CallRec){return !!c.revokedAt||c.phase==="ended";}
+  private ownerRevoked(c:CallRec){return !!c.revokedAt&&c.revokeReason==="owner";}
+
+  /** Live revocation check at resolution (Donny t6288u): the current call_links row decides, never only the cached or
+   *  boot-time copy. A row revoked elsewhere (another instance, an operator) is adopted before access is decided.
+   *  Store errors keep the cached state; registration and media stay the fail-closed boundaries. */
+  private async liveRevocation(callId:unknown){
+    if(typeof callId!=="string"||!this.d.linkStore)return;
+    let row:CallLinkRow|undefined;try{[row]=await this.d.linkStore.load(callId);}catch{return;}
+    if(!row?.revokedAt)return;
+    const c=this.calls.get(row.id);if(!c||c.revokedAt)return;
+    c.revokedAt=row.revokedAt;c.revokedBy=row.revokedBy??null;c.revokeReason=row.revokeReason??null;
+    if(this.pairRooms.get(c.pairKey)?.id===c.id)this.pairRooms.delete(c.pairKey);
+  }
+
+  private revokedResult(c:CallRec){return {ok:false as const,error:"This call link was revoked",reason:"revoked",call:this.info(c)};}
 
   /** A dead URL is recoverable only by a signed-in member of its pair. Never install a global alias to the replacement:
    *  an outside holder of the revoked capability must keep seeing that room as revoked. */
   private async recoverPairLink(c:CallRec,userId:string):Promise<CallRec|null>{
     if(!c.link||(userId!==c.callerId&&userId!==c.calleeId)||!this.deadLink(c))return c;
+    if(this.ownerRevoked(c))return null; // a deliberate owner revocation is final, pair members included (Donny t6288u)
     const peerId=userId===c.callerId?c.calleeId:c.callerId;
     const row=await this.resolvePair(userId,peerId);if(row.revokedAt)return null;
     const current=this.adoptLink(row);return current&&!this.deadLink(current)?current:null;
@@ -619,14 +640,14 @@ export class CallService {
     if(l.requestedId&&l.requestedId!==l.id)this.aliases.set(l.requestedId,l.id);
     if(!l.canonicalId){if(l.revokedAt){if(this.pairRooms.get(l.pairKey)?.id===l.id)this.pairRooms.delete(l.pairKey);}else this.pairRooms.set(l.pairKey,l);}
     const have = this.calls.get(l.id);
-    if (have) {if(l.revokedAt){have.revokedAt=l.revokedAt;have.revokedBy=l.revokedBy;}return have;}
+    if (have) {if(l.revokedAt){have.revokedAt=l.revokedAt;have.revokedBy=l.revokedBy;have.revokeReason=l.revokeReason??null;}return have;}
     const backend = this.selectBackend({ callerId: l.callerId, calleeId: l.calleeId, video: true, iosNativeVideo: false });
     if (!backend) return null;
     const c: CallRec = {
       id: l.id, callerId: l.callerId, calleeId: l.calleeId, video: true, everVideo: true, phase: "calling",
       createdAt: l.createdAt, ackAt: null, answeredAt: null, endedAt: null, outcome: null, fsm: {}, fsmGeneration: {}, tokens: new Map(), backend,
       timer: null, pushed: false, orphanSince: null, goneSince: new Map(), conns: new Map(),
-      link: { joined: new Set(), hadPair:false, durationPosted:false, joinNotified:new Set() },slots:new Map(),sessionSeq:0,ownerId:l.ownerId,pairKey:l.pairKey,revokedAt:l.revokedAt??null,revokedBy:l.revokedBy??null,invitation:null,
+      link: { joined: new Set(), hadPair:false, durationPosted:false, joinNotified:new Set() },slots:new Map(),sessionSeq:0,ownerId:l.ownerId,pairKey:l.pairKey,revokedAt:l.revokedAt??null,revokedBy:l.revokedBy??null,revokeReason:l.revokeReason??null,invitation:null,
     };
     this.calls.set(c.id, c);return c;
   }
@@ -683,7 +704,8 @@ export class CallService {
    *  Ordinary link entry never rings. ringPeer is set only by the DM header video-icon action. */
   async joinLink(callId: unknown, userId: string, connId?: string, platform?: unknown, video=true, ringPeer=false) {
     for(let attempt=0;attempt<4;attempt++){
-      await this.ensureLink(callId);let room=this.get(callId,userId);
+      await this.ensureLink(callId);await this.liveRevocation(callId);let room=this.get(callId,userId);
+      if(room?.link&&this.ownerRevoked(room))return this.revokedResult(room);
       if(room?.link&&this.deadLink(room)){
         try{room=await this.recoverPairLink(room,userId)??null;}catch(e){this.d.log?.("call room recovery failed",{err:String((e as Error)?.message??e).slice(0,120)});return {ok:false as const,error:"Call room unavailable",reason:"persistence_unavailable"};}
       }
@@ -721,6 +743,15 @@ export class CallService {
     const registered=await this.eventGate("call:link",c.id);
     if(c.revokedAt)return {ok:false as const,error:"This call link was revoked",reason:"revoked",call:this.info(c)};
     if(registered.status!==200)return {ok:false as const,error:"Call room unavailable",reason:"calling_unavailable"};
+    // Donny t6288u: an Accept that never reached media is a dismissed ring. The call server's current leg (returned by
+    // this registration) is authoritative: still Answering after the grace means no media leg ever joined. Clear that
+    // invitation and the never-present occupancy before admission, so it is neither counted as present nor as a pair.
+    const other=userId===c.callerId?c.calleeId:userId===c.calleeId?c.callerId:null;
+    if(other&&this.staleAcceptedOccupant(c,other,registered)){
+      await this.endAcceptedWithoutMedia(c,other,true);
+      this.releaseLinkOccupant(c,other,true);
+      this.d.log?.("call accepted without media cleared",{callId:c.id,who:this.roleOf(c,other)});
+    }
     // Re-registration is not a lifecycle transition and must not overwrite the peer's current relay snapshot.
     const role=this.assignSlot(c,userId);
     if(!role)return {ok:false as const,error:"This call is full (2 people max right now)",reason:"room_full",call:this.info(c)};
@@ -751,9 +782,12 @@ export class CallService {
     // path use call:incoming instead; reconnects while this occupant remains in joined[] never re-ping.
     if(!ringPeer&&!answering&&!wasJoined&&(userId===c.callerId||userId===c.calleeId)){
       const other=userId===c.callerId?c.calleeId:c.callerId;
-      if(!link.joined.has(other)&&!link.joinNotified.has(userId)){
+      const otherIn=link.joined.has(other);
+      // Absent member: socket ping + ordinary push when backgrounded. Waiter already in the room (Donny t6285u): the
+      // in-call tile (call:peer) covers the foreground; a backgrounded waiter gets the same ordinary push. Never a ring.
+      if(!link.joinNotified.has(userId)&&(!otherIn||!this.d.isForeground(other))){
         link.joinNotified.add(userId);const at=this.now();const by=this.d.peer(userId)??{id:userId,name:"Open Lounge user",color:"#64748B",photoUrl:null};
-        this.d.emitUser(other,"call:joined",{callId:c.id,by:userId,name:by.name,at});
+        if(!otherIn)this.d.emitUser(other,"call:joined",{callId:c.id,by:userId,name:by.name,at});
         if(!this.d.isForeground(other))this.d.push?.joined?.(other,this.info(c),by,at);
       }
     }
@@ -800,7 +834,7 @@ export class CallService {
       if(c.revokedAt)return {ok:false as const,error:"This call link was already revoked or is unavailable",reason:"revoked"};
       const row=await this.d.linkStore?.revoke?.(c.id,userId,this.now());
       if(this.d.linkStore?.revoke&&!row)return {ok:false as const,error:"This call link was already revoked or is unavailable",reason:"revoked"};
-      c.revokedAt=row?.revokedAt??this.now();c.revokedBy=userId;c.phase="ended";c.outcome="cancelled";c.endedAt=c.revokedAt;
+      c.revokedAt=row?.revokedAt??this.now();c.revokedBy=userId;c.revokeReason="owner";c.phase="ended";c.outcome="cancelled";c.endedAt=c.revokedAt;
       if(this.pairRooms.get(c.pairKey)?.id===c.id)this.pairRooms.delete(c.pairKey);
       if(c.timer)clearTimeout(c.timer);c.timer=null;c.tokens.clear();
       const occupants=[...new Set([...c.link!.joined,c.callerId,c.calleeId])];c.link!.joined.clear();c.slots.clear();
@@ -832,6 +866,14 @@ export class CallService {
     try{this.reportQuality(c,duration);}catch{/* telemetry only */}
   }
 
+  /** Occupant admitted only by Accept whose call-server leg (fresh registration snapshot) never left Answering. */
+  private staleAcceptedOccupant(c:CallRec,userId:string,registered:OlcallFireResult){
+    const inv=c.invitation;const link=c.link;
+    if(!this.d.olcallEvent||!link||!link.joined.has(userId)||!inv||inv.inviteeId!==userId||!inv.answeredAt||inv.outcome!=="completed")return false;
+    if(this.now()-inv.answeredAt<ACCEPT_MEDIA_GRACE_MS)return false; // a real answer is still opening its media leg
+    return registered.legs[this.roleOf(c,userId)]?.state==="answering";
+  }
+
   /** An accepted callee that is still Answering in olcall never reached media. Leaving must finish that exact invitation. */
   private acceptedWithoutMedia(c:CallRec,userId:string){
     const inv=c.invitation;const role=this.roleOf(c,userId);
@@ -839,8 +881,9 @@ export class CallService {
     return this.d.olcallEvent&&inv&&inv.inviteeId===userId&&inv.answeredAt&&!inv.relayEnded&&c.fsmGeneration[role]===inv.id&&c.fsm[role]?.state==="answering"?inv:null;
   }
 
-  private async endAcceptedWithoutMedia(c:CallRec,userId:string){
-    const inv=this.acceptedWithoutMedia(c,userId);if(!inv)return;
+  private async endAcceptedWithoutMedia(c:CallRec,userId:string,verified=false){
+    // verified: the caller already proved Answering from a fresh call-server snapshot (the cache may be stale).
+    const inv=verified?c.invitation:this.acceptedWithoutMedia(c,userId);if(!inv||inv.relayEnded)return;
     const role=this.roleOf(c,userId);inv.relayEnded=true;
     const r=await this.eventGate("call:hangup",c.id,{invitationId:inv.id,ringTo:role});
     if(c.invitation?.id===inv.id){
@@ -849,15 +892,16 @@ export class CallService {
     }
   }
 
-  private releaseLinkOccupant(c:CallRec,userId:string){
+  private releaseLinkOccupant(c:CallRec,userId:string,neverPresent=false){
     const link=c.link;if(!link||!link.joined.has(userId))return;
     if(this.acceptedWithoutMedia(c,userId))void this.endAcceptedWithoutMedia(c,userId).catch(e=>this.logRingEnd(c,e));
     const role=this.roleOf(c,userId);const wasPair=link.joined.size>=2;
     link.joined.delete(userId);link.joinNotified.delete(userId);c.conns.delete(userId);c.goneSince.delete(userId);c.tokens.delete(userId);c.slots.delete(userId);c.detachedNotified?.delete(userId);c.detachedSince?.delete(userId);
     if(this.live.get(userId)===c.id)this.live.delete(userId);
+    // A never-present occupant (Accept without media) had no call: the peer still sees it leave, but no duration is posted.
     for(const other of link.joined)this.d.emitUser(other,"call:peer",{callId:c.id,userId,online:false,left:true});
     c.phase=link.joined.size===2?"active":"calling";
-    if(wasPair&&link.hadPair&&!link.durationPosted){
+    if(!neverPresent&&wasPair&&link.hadPair&&!link.durationPosted){
       link.durationPosted=true;c.endedAt=this.now();
       this.postRoom(c,"completed");this.reportFinishedInvitation(c);
     }
@@ -914,7 +958,8 @@ export class CallService {
 
   async get_(callId: unknown, userId: string, connId?: string, forceFreshMedia = false) {
     for(let attempt=0;attempt<4;attempt++){
-      await this.ensureLink(callId);let c=this.get(callId,userId);
+      await this.ensureLink(callId);await this.liveRevocation(callId);let c=this.get(callId,userId);
+      if(c?.link&&this.ownerRevoked(c))return this.revokedResult(c);
       if(c?.link&&this.deadLink(c)){
         try{c=await this.recoverPairLink(c,userId)??null;}catch(e){this.d.log?.("call room recovery failed",{err:String((e as Error)?.message??e).slice(0,120)});return {ok:false as const,error:"Call room unavailable",reason:"persistence_unavailable"};}
       }

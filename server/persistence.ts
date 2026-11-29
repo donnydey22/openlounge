@@ -205,6 +205,8 @@ export interface CallLinkRecord {
   requestedId?: string;
   revokedAt?: number | null;
   revokedBy?: string | null;
+  /** "owner" for a deliberate revoke; ring endings never revoke (migration 041 repaired the legacy ones). */
+  revokeReason?: string | null;
 }
 export interface Persistence {
   kind: "postgres" | "json";

@@ -28,7 +28,7 @@ test("revoked DM link -> header video -> atomic replacement, ring delivery, and 
   } finally { h.service.dispose(); }
 });
 
-test("either pair member's revoked canonical URL or historical alias reaches the current room without ringing", async () => {
+test("after an owner revoke, pair members' revoked canonical URL and aliases are denied; the header path reaches the new room without ringing", async () => {
   const h = linkHarness();
   try {
     const first = await h.service.createLink("a", "b"); assert.ok(first.ok); if (!first.ok) return;
@@ -38,13 +38,14 @@ test("either pair member's revoked canonical URL or historical alias reaches the
     assert.ok((await h.service.revoke(first.call.id, "a")).ok);
     const replacement = await h.service.createLink("b", "a"); assert.ok(replacement.ok); if (!replacement.ok) return;
 
-    const aView = await h.service.get_(first.call.id, "a", "ga");
-    const bView = await h.service.get_(alias.id, "b", "gb");
-    assert.ok(aView.ok && bView.ok);
-    assert.equal(aView.ok && aView.call.id, replacement.call.id);
-    assert.equal(bView.ok && bView.call.id, replacement.call.id);
-    const aJoin = await h.service.joinLink(alias.id, "a", "ca");
-    const bJoin = await h.service.joinLink(first.call.id, "b", "cb");
+    assert.notEqual(replacement.call.id, first.call.id);
+    // Donny t6288u: a deliberate owner revoke is final for everyone, pair members included.
+    for (const [id, u] of [[first.call.id, "a"], [alias.id, "b"], [alias.id, "a"], [first.call.id, "b"]] as const) {
+      const view = await h.service.get_(id, u, `g${u}`); assert.equal(view.ok, false); assert.equal(!view.ok && view.reason, "revoked");
+      const join = await h.service.joinLink(id, u, `j${u}`); assert.equal(join.ok, false); assert.equal(!join.ok && join.reason, "revoked");
+    }
+    const aJoin = await h.service.joinLink(replacement.call.id, "a", "ca");
+    const bJoin = await h.service.joinLink(replacement.call.id, "b", "cb");
     assert.ok(aJoin.ok && bJoin.ok);
     assert.equal(aJoin.ok && aJoin.call.id, replacement.call.id);
     assert.equal(bJoin.ok && bJoin.call.id, replacement.call.id);
@@ -54,7 +55,7 @@ test("either pair member's revoked canonical URL or historical alias reaches the
   } finally { h.service.dispose(); }
 });
 
-test("concurrent member recovery mints one current pair link; revoked URLs remain denied to outside holders", async () => {
+test("an owner-revoked URL is denied to concurrent pair members and outside holders; concurrent header creates mint one pair link", async () => {
   const h = linkHarness();
   try {
     const first = await h.service.createLink("a", "b"); assert.ok(first.ok); if (!first.ok) return;
@@ -65,7 +66,10 @@ test("concurrent member recovery mints one current pair link; revoked URLs remai
       h.service.get_(first.call.id, "a"),
       h.service.get_(first.call.id, "b"),
     ]);
-    const ids = new Set(recovered.map((r) => r.ok ? r.call.id : "failed"));
+    for (const r of recovered) { assert.equal(r.ok, false); assert.equal(!r.ok && r.reason, "revoked"); }
+    assert.equal([...h.rows.values()].filter((r) => r.pairKey === "a:b" && !r.canonicalId && !r.revokedAt).length, 0);
+    const created = await Promise.all([h.service.createLink("a", "b"), h.service.createLink("b", "a")]);
+    const ids = new Set(created.map((r) => r.ok ? r.call.id : "failed"));
     assert.equal(ids.size, 1); assert.ok(!ids.has("failed") && !ids.has(first.call.id));
     assert.equal([...h.rows.values()].filter((r) => r.pairKey === "a:b" && !r.canonicalId && !r.revokedAt).length, 1);
     const outsideGet = await h.service.get_(first.call.id, "c");

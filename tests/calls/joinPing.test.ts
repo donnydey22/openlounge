@@ -35,7 +35,7 @@ test("bottom share followed by the other pair member joining pings the absent sh
   } finally { h.service.dispose(); }
 });
 
-test("a join while the other pair member is already in the room sends no join ping", async () => {
+test("a join while the other pair member is already in the room in the foreground sends no join ping", async () => {
   const h = linkHarness();
   try {
     const room = await h.service.createLink("a", "b");assert.ok(room.ok);if (!room.ok) return;
@@ -55,5 +55,25 @@ test("header ring and its Accept path never emit the link-join notification", as
     assert.equal(h.joinPushes.length, 0);assert.equal(joinedEvents(h).length, 0);
     assert.equal(incoming(h).length, 0, "foreground ring uses a socket, not a push");
     assert.equal(h.emitted.filter((e) => e.event === "call:incoming").length, 1);
+  } finally { h.service.dispose(); }
+});
+
+test("Donny t6285u: a backgrounded link creator already in the room gets one ordinary join push when the other joins; never a ring", async () => {
+  const h = linkHarness();
+  try {
+    const room = await h.service.createLink("a", "b");assert.ok(room.ok);if (!room.ok) return;
+    assert.ok((await h.service.joinLink(room.call.id, "a", "a1", "web", true, false)).ok);
+    h.foreground.delete("a"); // waiter put the app in the background while waiting in the room
+    const pushes = h.joinPushes.length;
+    assert.ok((await h.service.joinLink(room.call.id, "b", "b1", "ios", true, false)).ok);
+    assert.deepEqual(h.joinPushes.slice(pushes).map((p) => [p.userId, p.callId, p.by]), [["a", room.call.id, "b"]]);
+    assert.equal(incoming(h).length, 0);assert.equal(h.emitted.filter((e) => e.event === "call:incoming").length, 0);
+    assert.equal(h.events.filter((e) => e.event === "call:start").length, 0);
+    assert.equal(joinedEvents(h).filter((e) => e.userId === "a").length, 0, "the in-room tile is the socket signal; no join banner");
+    assert.ok(h.emitted.some((e) => e.userId === "a" && e.event === "call:peer" && e.data.userId === "b" && e.data.online));
+    // Reconnect inside the same occupancy session never re-pings.
+    h.service.connClosed("b1", "b");
+    assert.ok((await h.service.joinLink(room.call.id, "b", "b2", "ios", true, false)).ok);
+    assert.equal(h.joinPushes.length, pushes + 1);
   } finally { h.service.dispose(); }
 });

@@ -84,6 +84,41 @@ test("real Postgres migration 040 repairs pre-revoke-UI owner rows but preserves
   } finally { await client.end(); }
 });
 
+test("real Postgres migration 041 repairs every cause-less revocation (the real f592133f shape) and keeps owner revokes", async () => {
+  const client = new pg.Client({ connectionString: database() });
+  await client.connect();
+  try {
+    await schema(client);
+    await client.query("INSERT INTO users(id) VALUES('a'),('b'),('c'),('d')");
+    await client.query(migration("039_unrevoke_ring_terminated_links.sql"));
+    await client.query(migration("040_unrevoke_pre_revoke_ui_links.sql"));
+    const insert = (id: string, caller: string, callee: string, createdAt: number, revokedAt: number | null, revokedBy: string | null) =>
+      client.query(`INSERT INTO call_links(id,caller_id,callee_id,created_at,pair_key,canonical_id,owner_id,revoked_at,revoked_by)
+        VALUES($1,$2,$3,$4,LEAST($2,$3)||':'||GREATEST($2,$3),NULL,$2,$5,$6)`, [id, caller, callee, createdAt, revokedAt, revokedBy]);
+    // f592133f-56d9-4415-b034-db35aadee729: owner-attributed ring-timeout revocation after 040's cutoff (Nov 27 22:29 MST).
+    const f592 = "f592133f-56d9-4415-b034-db35aadee729";
+    await insert(f592, "a", "b", 1_795_800_000_000, 1_795_843_742_540, "a");
+    await insert("later-ring-alias", "a", "b", 1_795_843_800_000, 1_795_843_900_000, "a"); // second ring-end row, same pair
+    await insert("live-cd", "c", "d", 1, null, null);
+    await insert("ring-cd", "c", "d", 2, 1_795_843_742_540, "c");
+    const repair = migration("041_revoke_reason_repair_ring_revocations.sql");
+    assert.doesNotMatch(repair, /DROP|TRUNCATE|DELETE|1795828140000/i);
+    await client.query(repair);
+    // A deliberate owner revoke after 041 records its cause and must survive reapplication.
+    await insert("owner-ab", "b", "a", 1_795_900_000_000, 1_795_900_001_000, "b");
+    await client.query("UPDATE call_links SET revoke_reason='owner' WHERE id='owner-ab'");
+    const once = (await client.query("SELECT id,canonical_id,revoked_at,revoked_by,revoke_reason FROM call_links ORDER BY id")).rows;
+    await client.query(repair);
+    assert.deepEqual((await client.query("SELECT id,canonical_id,revoked_at,revoked_by,revoke_reason FROM call_links ORDER BY id")).rows, once);
+    const byId = new Map(once.map((row) => [row.id, row]));
+    assert.equal(byId.get(f592).revoked_at, null); assert.equal(byId.get(f592).revoked_by, null); assert.equal(byId.get(f592).canonical_id, null);
+    assert.equal(byId.get("later-ring-alias").revoked_at, null); assert.equal(byId.get("later-ring-alias").canonical_id, f592);
+    assert.equal(byId.get("ring-cd").revoked_at, null); assert.equal(byId.get("ring-cd").canonical_id, "live-cd");
+    assert.equal(Number(byId.get("owner-ab").revoked_at), 1_795_900_001_000); assert.equal(byId.get("owner-ab").revoke_reason, "owner");
+    assert.equal((await client.query("SELECT count(*)::int n FROM call_links WHERE canonical_id IS NULL AND revoked_at IS NULL AND pair_key='a:b'")).rows[0].n, 1);
+  } finally { await client.end(); }
+});
+
 test("real Postgres rows stay unrevoked after timeout, decline, and caller cancel", async () => {
   const client = new pg.Client({ connectionString: database() });
   await client.connect();

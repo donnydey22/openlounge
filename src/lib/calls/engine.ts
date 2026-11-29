@@ -580,6 +580,7 @@ export class CallEngine {
     }
     unlockAudio();
     this.clearEnd();
+    if (!opts.ring) this.ringbackUntil = 0; // a header ring keeps the window its tap opened
     this.clearLinkRetry();
     this.linkRetryAttempt = 0;
     this.keyframes?.stop();
@@ -638,7 +639,8 @@ export class CallEngine {
     };
     this.set({ ...initial(), call: optimistic, role: "caller", ui: "outgoing", camOn: video, v: this.s.v + 1 });
     // ringback from the tap (audio and video alike) until connect / end — not only after the callee's device acks
-    playRingback({ video, untilMs: ringUntil(optimistic) });
+    this.ringbackUntil = 0; // a new attempt
+    this.ringback(video, ringUntil(optimistic));
     // Native app: the app owns media and joins its leg now, while the callee rings (Donny t6081u item 3: iOS like
     // Android: no deferral to the answer; ringback stays the page's local tone, callee CallKit audio stays post-answer).
     // Browser: mic (and camera) permission prompt happens now, inside the tap, in parallel with the server round trip.
@@ -680,7 +682,7 @@ export class CallEngine {
       }
       return { ok: true };
     }
-    if (ringing() !== "outgoing") playRingback({ video, untilMs: ringUntil(r.call) });
+    if (ringing() !== "outgoing") this.ringback(video, ringUntil(r.call));
     this.diag("ring-start", { tone: "ringback" });
     this.media = r.media ?? null;
     this.set({ call: r.call });
@@ -703,6 +705,7 @@ export class CallEngine {
     if (this.s.call?.id === call.id && this.busy) return;
     if (this.busy) return; // server already treats us as busy; never stack ring screens
     this.clearEnd();
+    this.ringbackUntil = 0;
     this.media = d.media;
     this.acceptedHere = false;
     this.metricSent = false;
@@ -817,7 +820,19 @@ export class CallEngine {
     playHangup();
     postNative({ type: "call:ended", callId: call.id, invitationId: call.invitationId ?? null, sessionSeq: call.sessionSeq ?? 0 });
     this.teardownMedia();
-    this.endWith(call, this.s.ui === "active" ? `Call ended · ${fmt(dur)}` : "Call cancelled", false);
+    this.endWith(call, this.s.ui === "active" ? `Call ended · ${fmt(dur)}` : this.preConnectEndText(), false);
+  }
+
+  /** When the current attempt's outgoing ring window (ringUntil) runs out; 0 = no ringback this attempt. */
+  private ringbackUntil = 0;
+  private ringback(video: boolean, untilMs: number) {
+    if (!this.ringbackUntil) this.ringbackUntil = untilMs; // the first burst (from the tap) owns the window
+    playRingback({ video, untilMs });
+  }
+  /** Donny t6287u/t6288u: "Call cancelled" means the attempt ended before its ring ran out. Once the ringback window
+   *  (~32 s) has expired with nobody answering, ending before connect is "No answer". */
+  private preConnectEndText(): string {
+    return this.ringbackUntil > 0 && Date.now() >= this.ringbackUntil ? "No answer" : "Call cancelled";
   }
 
   // ---------- server state ----------
@@ -861,7 +876,7 @@ export class CallEngine {
     if (this.s.ui === "prejoin") return;
     if (call.phase === "ringing" && role === "caller" && this.s.ui === "outgoing") {
       this.set({ call });
-      if (ringing() !== "outgoing") playRingback({ video: call.video, untilMs: ringUntil(call) }); // already ringing since the tap
+      if (ringing() !== "outgoing") this.ringback(call.video, ringUntil(call)); // already ringing since the tap
       return;
     }
     if (call.phase === "active") {
@@ -936,6 +951,7 @@ export class CallEngine {
 
   private endWith(call: CallInfo, text: string, canRetry: boolean) {
     this.clearEnd();
+    this.ringbackUntil = 0;
     const endedVideo = !canRetry && !!this.s.connectedAt && (this.s.ui === "active" || this.s.ui === "connecting") && (!!call.video || this.s.camOn || this.s.remoteCam);
     // hold the last decoded frame on every call tile before teardown stops the tracks (a locally stopped track fires
     // no "ended" event, so frameHold would otherwise paint one black frame before its watchdog notices)

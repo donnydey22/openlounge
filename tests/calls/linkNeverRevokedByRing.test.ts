@@ -57,10 +57,13 @@ test("only owner revoke revokes a durable room", async () => {
     const room = await h.service.createLink("a", "b"); assert.ok(room.ok); if (!room.ok) return;
     assert.equal((await h.service.revoke(room.call.id, "b")).ok, false);
     assert.ok((await h.service.revoke(room.call.id, "a")).ok);
+    // Donny t6288u: a deliberate owner revoke is final for everyone, pair members included.
     const joined = await h.service.joinLink(room.call.id, "b", "cb");
-    assert.ok(joined.ok); if (!joined.ok) return;
-    assert.notEqual(joined.call.id, room.call.id);
+    assert.equal(joined.ok, false); assert.equal(!joined.ok && joined.reason, "revoked");
     assert.notEqual(h.rows.get(room.call.id)?.revokedAt, null);
+    assert.equal(h.rows.get(room.call.id)?.revokeReason, "owner");
+    const fresh = await h.service.createLink("b", "a"); assert.ok(fresh.ok);
+    assert.notEqual(fresh.ok && fresh.call.id, room.call.id);
   } finally { h.service.dispose(); }
 });
 

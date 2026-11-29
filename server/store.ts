@@ -264,13 +264,13 @@ export class Store {
     if(this.backend?.revokeCallLink)return this.backend.revokeCallLink(id,ownerId,revokedAt);
     const found=this.memoryCallLinks.get(id);const canonical=found?.canonicalId?this.memoryCallLinks.get(found.canonicalId):found;
     if(!canonical||canonical.ownerId!==ownerId||canonical.revokedAt)return null;
-    const next={...canonical,revokedAt,revokedBy:ownerId};this.memoryCallLinks.set(next.id,next);return next;
+    const next={...canonical,revokedAt,revokedBy:ownerId,revokeReason:"owner"};this.memoryCallLinks.set(next.id,next);return next;
   }
   async terminateCallLink(id:string,userId:string,endedAt:number){
     if(this.backend?.terminateCallLink)return this.backend.terminateCallLink(id,userId,endedAt);
     const found=this.memoryCallLinks.get(id);const canonical=found?.canonicalId?this.memoryCallLinks.get(found.canonicalId):found;
     if(!canonical||(canonical.callerId!==userId&&canonical.calleeId!==userId)||canonical.revokedAt)return null;
-    const next={...canonical,revokedAt:endedAt,revokedBy:userId};this.memoryCallLinks.set(next.id,next);return next;
+    const next={...canonical,revokedAt:endedAt,revokedBy:userId,revokeReason:"ring_end"};this.memoryCallLinks.set(next.id,next);return next;
   }
   async loadCallLinks(id?:string):Promise<CallLinkRecord[]>{
     if(this.backend?.loadCallLinks)return this.backend.loadCallLinks(id);

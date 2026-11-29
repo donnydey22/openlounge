@@ -49,12 +49,12 @@ function harness() {
       revoke: async (id, ownerId, revokedAt) => {
         const requested = rows.get(id); const found = requested ? canonical(requested) : undefined;
         if (!found || found.ownerId !== ownerId || found.revokedAt) return null;
-        const next = { ...found, revokedAt, revokedBy: ownerId }; rows.set(next.id, next); return copy(next);
+        const next = { ...found, revokedAt, revokedBy: ownerId, revokeReason: "owner" }; rows.set(next.id, next); return copy(next);
       },
       terminate: async (id, userId, endedAt) => {
         const requested = rows.get(id); const found = requested ? canonical(requested) : undefined;
         if (!found || (found.callerId !== userId && found.calleeId !== userId) || found.revokedAt) return null;
-        const next = { ...found, revokedAt: endedAt, revokedBy: userId }; rows.set(next.id, next); return copy(next);
+        const next = { ...found, revokedAt: endedAt, revokedBy: userId, revokeReason: "ring_end" }; rows.set(next.id, next); return copy(next);
       },
     },
   });
@@ -105,7 +105,7 @@ test("all native/web platform pairs enter the same room with fresh media on both
   }
 });
 
-test("after owner revoke, pair-member aliases recover to one replacement while outside holders stay denied", async () => {
+test("after owner revoke, the URL and its aliases are denied to pair members and outside holders; the header path mints one replacement", async () => {
   const { s, rows } = harness();
   try {
     const first = await s.createLink("a", "b"); assert.ok(first.ok); if (!first.ok) return;
@@ -114,9 +114,9 @@ test("after owner revoke, pair-member aliases recover to one replacement while o
     const viaAlias = await s.joinLink(alias.id, "b", "cb"); assert.ok(viaAlias.ok); assert.equal(viaAlias.ok && viaAlias.call.id, first.call.id);
     assert.equal((await s.revoke(alias.id, "b")).ok, false, "non-owner cannot revoke");
     const revoked = await s.revoke(alias.id, "a"); assert.ok(revoked.ok);
-    const recovered = await s.joinLink(first.call.id, "a", "ca2"); assert.ok(recovered.ok); if (!recovered.ok) return;
-    assert.notEqual(recovered.call.id, first.call.id);
-    const oldAlias = await s.joinLink(alias.id, "b", "cb3"); assert.ok(oldAlias.ok); assert.equal(oldAlias.ok && oldAlias.call.id, recovered.call.id);
+    const owner = await s.joinLink(first.call.id, "a", "ca2"); assert.equal(owner.ok, false); assert.equal(!owner.ok && owner.reason, "revoked");
+    const oldAlias = await s.joinLink(alias.id, "b", "cb3"); assert.equal(oldAlias.ok, false); assert.equal(!oldAlias.ok && oldAlias.reason, "revoked");
+    const replacement = await s.createLink("a", "b"); assert.ok(replacement.ok); assert.notEqual(replacement.ok && replacement.call.id, first.call.id);
     const outside = await s.joinLink(alias.id, "c", "cc"); assert.equal(outside.ok, false); assert.equal(!outside.ok && outside.reason, "revoked");
     assert.equal([...rows.values()].filter((r) => r.pairKey === "a:b" && !r.canonicalId && !r.revokedAt).length, 1);
   } finally { s.dispose(); }
@@ -202,7 +202,7 @@ test("owner revoke linearizes with an in-flight join and leaves no occupant or r
     assert.equal(s.isBusy("a"), false, JSON.stringify({ joined, revoked })); assert.equal(s.rtcCall(room.call.id), null);
     assert.equal((s as any).calls.get(room.call.id).link.joined.size, 0);
     setHook(async (event, id) => reply(event, id));
-    const after = await s.joinLink(room.call.id, "a", "ca2"); assert.ok(after.ok); assert.notEqual(after.ok && after.call.id, room.call.id);
+    const after = await s.joinLink(room.call.id, "a", "ca2"); assert.equal(after.ok, false); assert.equal(!after.ok && after.reason, "revoked");
     const outside = await s.joinLink(room.call.id, "c", "cc"); assert.equal(outside.ok, false); assert.equal(!outside.ok && outside.reason, "revoked");
   } finally { s.dispose(); }
 });

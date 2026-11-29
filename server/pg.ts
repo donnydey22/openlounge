@@ -646,12 +646,12 @@ export class PgPersistence implements Persistence {
   private static callLink(x: any, requestedId?: string): CallLinkRecord {
     return { id:x.id, callerId:x.caller_id, calleeId:x.callee_id, createdAt:Number(x.created_at), ownerId:x.owner_id,
       pairKey:x.pair_key, canonicalId:x.canonical_id ?? null, revokedAt:x.revoked_at === null || x.revoked_at === undefined ? null : Number(x.revoked_at),
-      revokedBy:x.revoked_by ?? null, ...(requestedId && requestedId !== x.id ? { requestedId } : {}) };
+      revokedBy:x.revoked_by ?? null, revokeReason:x.revoke_reason ?? null, ...(requestedId && requestedId !== x.id ? { requestedId } : {}) };
   }
   async saveCallLink(l:CallLinkRecord) {
-    await this.pool.query(`INSERT INTO call_links(id,caller_id,callee_id,created_at,pair_key,canonical_id,owner_id,revoked_at,revoked_by)
-      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT(id) DO NOTHING`,
-      [l.id,l.callerId,l.calleeId,l.createdAt,l.pairKey,l.canonicalId??null,l.ownerId,l.revokedAt??null,l.revokedBy??null]);
+    await this.pool.query(`INSERT INTO call_links(id,caller_id,callee_id,created_at,pair_key,canonical_id,owner_id,revoked_at,revoked_by,revoke_reason)
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT(id) DO NOTHING`,
+      [l.id,l.callerId,l.calleeId,l.createdAt,l.pairKey,l.canonicalId??null,l.ownerId,l.revokedAt??null,l.revokedBy??null,l.revokedAt?(l.revokeReason??null):null]);
   }
   async resolveCallLink(creatorId:string,peerId:string,createdAt:number):Promise<CallLinkRecord> {
     const client=await this.pool.connect();
@@ -670,13 +670,13 @@ export class PgPersistence implements Persistence {
     } catch(e){await client.query("ROLLBACK").catch(()=>{});throw e} finally{client.release()}
   }
   async revokeCallLink(id:string,ownerId:string,revokedAt:number):Promise<CallLinkRecord|null> {
-    const r=await this.pool.query(`UPDATE call_links SET revoked_at=$3,revoked_by=$2
+    const r=await this.pool.query(`UPDATE call_links SET revoked_at=$3,revoked_by=$2,revoke_reason='owner'
       WHERE id=(SELECT COALESCE(canonical_id,id) FROM call_links WHERE id=$1)
         AND owner_id=$2 AND revoked_at IS NULL RETURNING *`,[id,ownerId,revokedAt]);
     return r.rows[0]?PgPersistence.callLink(r.rows[0],id):null;
   }
   async terminateCallLink(id:string,userId:string,endedAt:number):Promise<CallLinkRecord|null> {
-    const r=await this.pool.query(`UPDATE call_links SET revoked_at=$3,revoked_by=$2
+    const r=await this.pool.query(`UPDATE call_links SET revoked_at=$3,revoked_by=$2,revoke_reason='ring_end'
       WHERE id=(SELECT COALESCE(canonical_id,id) FROM call_links WHERE id=$1)
         AND (caller_id=$2 OR callee_id=$2) AND revoked_at IS NULL RETURNING *`,[id,userId,endedAt]);
     return r.rows[0]?PgPersistence.callLink(r.rows[0],id):null;
