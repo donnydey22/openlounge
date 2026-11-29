@@ -116,6 +116,7 @@ export function wireCalls(io: WsHub, isForeground: (userId: string) => boolean) 
         // CallKit already rang on iOS: a second iOS alert push is a duplicate ring (Oct 31, b22f5441) — Android/web only
         bg(push()?.callIncoming(calleeId, call, { skipIos: voipRang.has(`${call.id}:${call.invitationId??"legacy"}`), declineToken: declineTokens().mint(call.id, calleeId, call.expiresAt, call.invitationId??undefined) })),
       cancel: (calleeId, callId, reason, invitationId) => { voipRang.delete(`${callId}:${invitationId??"legacy"}`); return bg(push()?.callCancel(calleeId, callId, reason, invitationId)); },
+      joined: (userId, call, by, at) => bg(push()?.callJoined(userId, call, by, at)),
     },
     log: (msg, extra) => { log.info(`[calls] ${msg}`, extra); try { recordServerEvent(msg, extra); } catch { /* call log only */ } },
     olcallEvent: (event, callId, meta) => olcallEvents(event, callId, meta),

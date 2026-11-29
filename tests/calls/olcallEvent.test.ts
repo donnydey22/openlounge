@@ -106,9 +106,9 @@ test("strict ring gate: an unanswered call:start notification is cut off at 3 s 
     { push: { incoming: (u: string) => pushed.push(u), cancel: () => {} } });
   try {
     const t0 = Date.now(); const st = await s.start("a", "b", false, "ca");
-    assert.ok(st.ok, "notification timeout does not roll back durable-room admission");
-    await new Promise((r) => setTimeout(r, 3100));
     const took = Date.now() - t0;
+    assert.ok(st.ok, "notification timeout does not roll back durable-room admission");
+    assert.ok(st.ok && st.ringFailed, "the bounded ring failure is explicit to the caller");
     assert.deepEqual(pushed, []);
     assert.ok(took >= 2900 && took < 4500, `took ${took} ms`);
   } finally { s.dispose?.(); }

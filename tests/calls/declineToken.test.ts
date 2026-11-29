@@ -151,6 +151,19 @@ test("wrong call: B's token for call 1 can't decline a different pair's call 2",
   assert.equal((await api(app.base, `/api/calls/${r2.callId}/decline`, {}, H(r2.fcm))).status, 200);
 });
 
+test("same room: invitation N-1 token cannot decline successor N, which keeps ringing", async () => {
+  const r1 = await ring(D);
+  await A.client.req("call:hangup", { callId: r1.callId });
+  const r2 = await ring(D);
+  assert.equal(r2.callId, r1.callId, "the fixture must reuse one durable room across invitation generations");
+  assert.notEqual(r2.fcm, r1.fcm);
+  const d = await api(app.base, `/api/calls/${r2.callId}/decline`, {}, H(r1.fcm));
+  assert.equal(d.status, 409);
+  assert.equal(d.data.reason, "wrong_invitation");
+  assert.match((await phaseOf(r2.callId)).phase, /^(calling|ringing)$/);
+  assert.equal((await api(app.base, `/api/calls/${r2.callId}/decline`, {}, H(r2.fcm))).status, 200);
+});
+
 test("wrong user: a token minted for someone other than the callee is refused; forged token refused", async () => {
   const r = await ring(B);
   const { declineTokens } = await import("../../server/calls/declineToken");

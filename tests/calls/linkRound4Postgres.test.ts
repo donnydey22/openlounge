@@ -55,6 +55,35 @@ test("real Postgres migration 039 repairs ring revocations, aliases to live room
   } finally { await client.end(); }
 });
 
+test("real Postgres migration 040 repairs pre-revoke-UI owner rows but preserves later owner revocations", async () => {
+  const client = new pg.Client({ connectionString: database() });
+  await client.connect();
+  try {
+    await schema(client);
+    await client.query("INSERT INTO users(id) VALUES('a'),('b')");
+    const cutoff = 1_795_828_140_000;
+    const insert = (id: string, createdAt: number, revokedAt: number | null) =>
+      client.query(`INSERT INTO call_links(id,caller_id,callee_id,created_at,pair_key,canonical_id,owner_id,revoked_at,revoked_by)
+        VALUES($1,'a','b',$2,'a:b',NULL,'a',$3,CASE WHEN $3::bigint IS NULL THEN NULL ELSE 'a' END)`, [id, createdAt, revokedAt]);
+    await insert("live-040", 1, null);
+    await insert("pre-ui-owner-040", 2, cutoff - 1);
+    await insert("post-ui-owner-040", 3, cutoff);
+    await client.query(migration("039_unrevoke_ring_terminated_links.sql"));
+    const repair = migration("040_unrevoke_pre_revoke_ui_links.sql");
+    await client.query(repair);
+    const once = (await client.query("SELECT id,canonical_id,revoked_at,revoked_by FROM call_links ORDER BY id")).rows;
+    await client.query(repair);
+    assert.deepEqual((await client.query("SELECT id,canonical_id,revoked_at,revoked_by FROM call_links ORDER BY id")).rows, once);
+    const byId = new Map(once.map((row) => [row.id, row]));
+    assert.equal(byId.get("pre-ui-owner-040").canonical_id, "live-040");
+    assert.equal(byId.get("pre-ui-owner-040").revoked_at, null);
+    assert.equal(byId.get("pre-ui-owner-040").revoked_by, null);
+    assert.equal(byId.get("post-ui-owner-040").canonical_id, null);
+    assert.equal(Number(byId.get("post-ui-owner-040").revoked_at), cutoff);
+    assert.equal(byId.get("post-ui-owner-040").revoked_by, "a");
+  } finally { await client.end(); }
+});
+
 test("real Postgres rows stay unrevoked after timeout, decline, and caller cancel", async () => {
   const client = new pg.Client({ connectionString: database() });
   await client.connect();

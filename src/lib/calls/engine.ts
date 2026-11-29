@@ -290,11 +290,11 @@ export class CallEngine {
   static START_WAIT_MS = 8_000;
   /** call:start, retried while the connection is (re)establishing — a tap right after page load / resume isn't lost.
    *  Safe to repeat: the server hands back the same call for the same pair. Times out to "Couldn't start the call". */
-  private async startWhenConnected(peerId: string, video: boolean): Promise<{ ok: boolean; call?: CallInfo; media?: CallMedia | null; error?: string; reason?: string }> {
+  private async startWhenConnected(peerId: string, video: boolean): Promise<{ ok: boolean; call?: CallInfo; media?: CallMedia | null; error?: string; reason?: string; ringFailed?: boolean }> {
     const until = Date.now() + CallEngine.START_WAIT_MS;
     let attempt = 0;
     for (;;) {
-      let r: { ok: boolean; call?: CallInfo; media?: CallMedia | null; error?: string; reason?: string } | null = null;
+      let r: { ok: boolean; call?: CallInfo; media?: CallMedia | null; error?: string; reason?: string; ringFailed?: boolean } | null = null;
       try {
         r = await this.req("call:start", { peerId, video, platform: nativePlatform() ?? "web" }, Math.max(1_000, Math.min(10_000, until - Date.now())));
       } catch {
@@ -593,7 +593,7 @@ export class CallEngine {
     const peer = role === "caller" ? c.callee : c.caller;
     postNative({ type: "call:answering", callId: c.id, invitationId: c.invitationId ?? null, sessionSeq: c.sessionSeq ?? 0, name: peer?.name ?? "", photo: peer?.photoUrl ?? "", video: opts.camOn ?? true, link: true });
     this.linkJoining = c.id;
-    const r = await this.req<{ ok: boolean; call?: CallInfo; media?: CallMedia | null; error?: string }>("call:join", { callId: c.id, platform: nativePlatform() ?? "web", ring: opts.ring === true }).catch(() => ({ ok: false, error: "No connection" }) as const)
+    const r = await this.req<{ ok: boolean; call?: CallInfo; media?: CallMedia | null; error?: string; reason?: string; ringFailed?: boolean }>("call:join", { callId: c.id, platform: nativePlatform() ?? "web", ring: opts.ring === true }).catch(() => ({ ok: false, error: "No connection" }) as const)
       .finally(() => { if (this.linkJoining === c.id) this.linkJoining = null; });
     const media = r.ok && "media" in r ? (r.media ?? null) : null;
     if (!r.ok || !media) {
@@ -644,7 +644,7 @@ export class CallEngine {
     // Browser: mic (and camera) permission prompt happens now, inside the tap, in parallel with the server round trip.
     this.deferNativeConnect = false;
     if (!useNativeMedia() && video) void this.ensureCamPreview().then(() => this.s.ui === "outgoing" && rearmRing());
-    let r: { ok: boolean; call?: CallInfo; media?: CallMedia | null; error?: string; reason?: string };
+    let r: { ok: boolean; call?: CallInfo; media?: CallMedia | null; error?: string; reason?: string; ringFailed?: boolean };
     r = await this.startWhenConnected(peer.id, video);
     if (r.reason === "cancelled") return; // hung up while the connection was coming back
     if (!r.ok || !r.call) {
@@ -656,6 +656,11 @@ export class CallEngine {
         this.set({ ...initial(), error: r.error ?? "Couldn't start the call", v: this.s.v + 1 });
       }
       return { ok: false, error: r.error };
+    }
+    if(r.ringFailed){
+      this.ringStop("ring-failed");stopTones();this.teardownMedia();
+      this.endWith(r.call,r.error??"Couldn't ring the other person",false);
+      return {ok:false,error:r.error??"Couldn't ring the other person"};
     }
     if (this.s.ui !== "outgoing") return { ok: true }; // hung up while the request was in flight
     // Glare: both people tapped Call at once. The server hands back the OTHER person's ringing call (we are its

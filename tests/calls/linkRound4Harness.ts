@@ -10,7 +10,7 @@ export const linkReply = (event: OlcallEvent, id: string): OlcallFireResult => {
 };
 const copy = <T extends object>(value: T): T => ({ ...value });
 
-export function linkHarness() {
+export function linkHarness(initialHook?: LinkHook) {
   const rows = new Map<string, CallLinkRow>();
   const events: { event: OlcallEvent; id: string; meta?: OlcallEventMeta }[] = [];
   const emitted: { userId: string; event: string; data: any }[] = [];
@@ -20,10 +20,11 @@ export function linkHarness() {
   const foreground = new Set(["a", "b", "c"]);
   const blocked = new Set<string>();
   const pushes: string[] = [];
+  const joinPushes: { userId: string; callId: string; by: string; at: number }[] = [];
   const closed: string[] = [];
   const clock = { now: 1_700_000_000_000 };
   let sequence = 0;
-  let hook: LinkHook = async (event, id) => linkReply(event, id);
+  let hook: LinkHook = initialHook ?? (async (event, id) => linkReply(event, id));
   let terminations = 0;
   const canonical = (row: CallLinkRow) => row.canonicalId ? rows.get(row.canonicalId) : row;
   const backend = (): CallMediaBackend => ({
@@ -46,7 +47,8 @@ export function linkHarness() {
     selectMedia: backend,
     now: () => clock.now,
     log: () => {},
-    push: { incoming: (_u, c) => { pushes.push(`incoming:${c.invitationId}`); }, repush: (_u, c) => { pushes.push(`repush:${c.invitationId}`); }, cancel: () => {} },
+    push: { incoming: (_u, c) => { pushes.push(`incoming:${c.invitationId}`); }, repush: (_u, c) => { pushes.push(`repush:${c.invitationId}`); }, cancel: () => {},
+      joined: (userId, call, by, at) => { joinPushes.push({ userId, callId: call.id, by: by.id, at }); } },
     olcallEvent: ((event: OlcallEvent, id: string, meta?: OlcallEventMeta) => {
       events.push({ event, id, meta }); return hook(event, id, meta);
     }) as never,
@@ -73,7 +75,7 @@ export function linkHarness() {
     },
   });
   return {
-    service, rows, events, emitted, messages, issued, connected, foreground, blocked, pushes, closed, clock,
+    service, rows, events, emitted, messages, issued, connected, foreground, blocked, pushes, joinPushes, closed, clock,
     setHook: (next: LinkHook) => { hook = next; },
     terminations: () => terminations,
     flush: () => new Promise<void>((resolve) => setImmediate(resolve)),

@@ -100,6 +100,8 @@ export interface CallDeps {
     /** second ring attempt (no VoIP push: a duplicate CallKit report is unsafe); optional */
     repush?(calleeId: string, call: CallInfo): void;
     cancel(calleeId: string, callId: string, reason: string, invitationId?: string): void;
+    /** Ordinary non-ringing alert for a durable-room join; never a VoIP/incoming-call push. */
+    joined?(userId: string, call: CallInfo, by: CallPeer, at: number): void;
   };
   now?(): number;
   /** number of live sockets for a user (ring-delivery diagnostics only) */
@@ -121,6 +123,8 @@ interface InvitationRec {
   answeredAt: number | null; endedAt: number | null; outcome: CallOutcome | null;
   answeredConn?: string | null; platform?: "ios" | "android" | "web";
   qualityReported?: boolean;
+  /** A terminal event for this invitation has already been sent to olcall. */
+  relayEnded?: boolean;
 }
 
 interface CallRec {
@@ -145,7 +149,7 @@ interface CallRec {
   endedAt: number | null;
   outcome: CallOutcome | null;
   /** Durable room state. joined is occupancy only; invitation is the temporary ringing generation. */
-  link?: { joined: Set<string>; hadPair: boolean; durationPosted: boolean };
+  link?: { joined: Set<string>; hadPair: boolean; durationPosted: boolean; joinNotified: Set<string> };
   /** Actual relay slot for each current occupant, including a signed-in non-pair link holder. */
   slots: Map<string, "caller" | "callee">;
   sessionSeq: number;
@@ -156,6 +160,8 @@ interface CallRec {
   invitation?: InvitationRec | null;
   /** The call server's latest leg snapshots (olcall/server/states.go). call:state relays only these. */
   fsm: { caller?: OlcallLegSnapshot; callee?: OlcallLegSnapshot };
+  /** Seq is monotonic only inside one invitation; successor rings restart non-live legs at seq 1. */
+  fsmGeneration: { caller?: string | null; callee?: string | null };
   /** per participant: the current backend credential (re-minted by media() once it's past half its lifetime) */
   tokens: Map<string, { p: Promise<CallMedia | null>; at: number }>;
   /** Captured once at call start (P2P/rcRelay only); never migrated mid-call. */
@@ -178,7 +184,7 @@ interface CallRec {
 }
 
 export type StartResult =
-  | { ok: true; call: CallInfo; media: CallMedia | null }
+  | { ok: true; call: CallInfo; media: CallMedia | null; ringFailed?: boolean; error?: string; reason?: string }
   | { ok: false; error: string; reason: string; call?: CallInfo };
 
 export class CallService {
@@ -350,15 +356,20 @@ export class CallService {
   }
 
   private statePayload(c: CallRec, userId: string): { call: CallInfo; state: OlcallLegSnapshot } | null {
-    const snap = c.fsm[this.roleOf(c, userId)];
-    return snap ? { call: { ...this.info(c), phase: phaseOfLeg(snap) }, state: snap } : null;
+    const role=this.roleOf(c,userId);const snap=c.fsm[role];
+    // A response from an earlier invitation must never be stamped with the successor's generation.
+    if(!snap||c.fsmGeneration[role]!==(c.invitation?.id??null))return null;
+    return { call: { ...this.info(c), phase: phaseOfLeg(snap) }, state: snap };
   }
 
-  /** Keeps the newest snapshot per leg (seq only grows on the call server). */
-  private absorb(c: CallRec, r: OlcallFireResult) {
+  /** Compare seq only inside one generation. Only an authoritative successor start may replace a different generation. */
+  private absorb(c: CallRec, r: OlcallFireResult, generation: string | null = c.invitation?.id ?? null, successor = false) {
     for (const k of ["caller", "callee"] as const) {
-      const n = r.legs[k];
-      if (n && n.callId === c.id && (!c.fsm[k] || n.seq >= c.fsm[k]!.seq)) c.fsm[k] = n;
+      const n = r.legs[k];if(!n||n.callId!==c.id)continue;
+      const previous=c.fsm[k];const sameGeneration=c.fsmGeneration[k]===generation;
+      if(successor||!previous||(sameGeneration&&n.seq>=previous.seq)){
+        c.fsm[k]=n;c.fsmGeneration[k]=generation;
+      }
     }
   }
 
@@ -366,10 +377,10 @@ export class CallService {
   private fireAndRelay(c: CallRec, event: OlcallEvent, users: string[], extra: Record<string, unknown> = {}) {
     if (!this.d.olcallEvent) { this.relayState(c, users, extra); return; }
     let p: Promise<OlcallFireResult> | void;
-    const inv=c.invitation;const meta=inv&&event!=="call:link"?{invitationId:inv.id,ringTo:this.roleOf(c,inv.inviteeId)}:{};
+    const inv=c.invitation;const generation=inv?.id??null;const meta=inv&&event!=="call:link"?{invitationId:inv.id,ringTo:this.roleOf(c,inv.inviteeId)}:{};
     try { p = this.d.olcallEvent(event, c.id, meta); } catch { p = undefined; }
     void Promise.resolve(p).catch(() => undefined).then((r) => {
-      if (r) this.absorb(c, r);
+      if (r) this.absorb(c, r, generation);
       if (!r || r.status !== 200) this.d.log?.("call event not applied by call server", { callId: c.id, event, status: r ? r.status : 0 });
       this.relayState(c, users, extra);
     });
@@ -404,7 +415,7 @@ export class CallService {
     if(!room.ok)return {ok:false,error:room.error,reason:room.reason??"unknown"};
     const joined=await this.joinLink(room.call.id,callerId,connId,platform,video,true);
     if(!joined.ok)return joined;
-    return {ok:true,call:joined.call,media:joined.media};
+    return {ok:true,call:joined.call,media:joined.media,...(joined.ringFailed?{ringFailed:true,error:joined.error,reason:joined.reason}:{})};
   }
 
   /** One ring retry when no callee device acked a pushed call (still "calling" — never after ring ack/answer/end). */
@@ -613,9 +624,9 @@ export class CallService {
     if (!backend) return null;
     const c: CallRec = {
       id: l.id, callerId: l.callerId, calleeId: l.calleeId, video: true, everVideo: true, phase: "calling",
-      createdAt: l.createdAt, ackAt: null, answeredAt: null, endedAt: null, outcome: null, fsm: {}, tokens: new Map(), backend,
+      createdAt: l.createdAt, ackAt: null, answeredAt: null, endedAt: null, outcome: null, fsm: {}, fsmGeneration: {}, tokens: new Map(), backend,
       timer: null, pushed: false, orphanSince: null, goneSince: new Map(), conns: new Map(),
-      link: { joined: new Set(), hadPair:false, durationPosted:false },slots:new Map(),sessionSeq:0,ownerId:l.ownerId,pairKey:l.pairKey,revokedAt:l.revokedAt??null,revokedBy:l.revokedBy??null,invitation:null,
+      link: { joined: new Set(), hadPair:false, durationPosted:false, joinNotified:new Set() },slots:new Map(),sessionSeq:0,ownerId:l.ownerId,pairKey:l.pairKey,revokedAt:l.revokedAt??null,revokedBy:l.revokedBy??null,invitation:null,
     };
     this.calls.set(c.id, c);return c;
   }
@@ -635,11 +646,20 @@ export class CallService {
 
   private async ring(c:CallRec,inviterId:string,inviteeId:string):Promise<boolean>{
     if(this.busyReason(inviteeId)&&this.live.get(inviteeId)!==c.id)return false;
+    const previous=c.invitation;
     const now=this.now();const inv:InvitationRec={id:randomUUID(),inviterId,inviteeId,createdAt:now,answeredAt:null,endedAt:null,outcome:null,answeredConn:null};
     c.invitation=inv;c.sessionSeq++;c.outcome=null;c.endedAt=null;c.answeredAt=null;c.ackAt=null;c.phase="calling";c.pushed=false;c.everVideo=c.video;
     c.quality=undefined;c.audioAt=null; // telemetry belongs to this invitation, not earlier uses of the durable room
     if(c.timer)clearTimeout(c.timer);c.timer=setTimeout(()=>this.timeout(c.id,inv.id),CALL_RING_TIMEOUT_MS);c.timer.unref?.();
-    const ringTo=this.roleOf(c,inviteeId);const r=await this.eventGate("call:start",c.id,{invitationId:inv.id,ringTo});this.absorb(c,r);
+    const ringTo=this.roleOf(c,inviteeId);
+    let r=await this.eventGate("call:start",c.id,{invitationId:inv.id,ringTo});
+    if(r.status===409&&previous?.id&&previous.id!==inv.id){
+      // An accepted invitee that never reached media leaves olcall unfinished for up to 60 s. Close exactly that
+      // generation once, then retry the successor once; a delayed old snapshot is never absorbed into this ring.
+      await this.eventGate("call:hangup",c.id,{invitationId:previous.id,ringTo:this.roleOf(c,previous.inviteeId)});
+      r=await this.eventGate("call:start",c.id,{invitationId:inv.id,ringTo});
+    }
+    if(r.status===200)this.absorb(c,r,inv.id,true);
     if(c.invitation?.id!==inv.id||inv.outcome||c.revokedAt)return false;
     if(r.status!==200||r.legs[ringTo]?.state!=="ringing"){
       inv.outcome="failed";inv.endedAt=this.now();c.outcome="failed";c.endedAt=inv.endedAt;this.postRoom(c,"failed");return false;
@@ -727,22 +747,36 @@ export class CallService {
       link.hadPair=true;link.durationPosted=false;
     }
     this.postRoom(c,c.invitation?.outcome??(link.joined.size===2?"completed":"pending"));
+    // Meet-style entry notifies the absent pair member once per occupancy session. Header rings and their Accept
+    // path use call:incoming instead; reconnects while this occupant remains in joined[] never re-ping.
+    if(!ringPeer&&!answering&&!wasJoined&&(userId===c.callerId||userId===c.calleeId)){
+      const other=userId===c.callerId?c.calleeId:c.callerId;
+      if(!link.joined.has(other)&&!link.joinNotified.has(userId)){
+        link.joinNotified.add(userId);const at=this.now();const by=this.d.peer(userId)??{id:userId,name:"Open Lounge user",color:"#64748B",photoUrl:null};
+        this.d.emitUser(other,"call:joined",{callId:c.id,by:userId,name:by.name,at});
+        if(!this.d.isForeground(other))this.d.push?.joined?.(other,this.info(c),by,at);
+      }
+    }
     for(const other of link.joined)if(other!==userId)this.d.emitUser(other,"call:peer",{callId:c.id,userId,online:true});
     c.tokens.delete(userId); // no cached credential on a full join/rejoin
     const media=await this.media(c,userId);
     // Only the explicit header video-icon request may notify the pair peer. Persistent-link admission, including
     // middle-row, chat-bubble and shared-URL entry, ends here without an invitation, ring, push or busy notice.
     // Ringing remains layered on an admitted join and its delivery never changes the joiner's session.
+    let ringFailed=false;
     if(ringPeer&&(userId===c.callerId||userId===c.calleeId)){
       const other=userId===c.callerId?c.calleeId:c.callerId;
       const otherHere=link.joined.has(other)&&this.live.get(other)===c.id;
       if(!otherHere&&(!c.invitation||!!c.invitation.outcome||c.invitation.inviteeId!==other)){
         const peerBusy=this.busyReason(other);
         if(peerBusy&&this.live.get(other)!==c.id){this.d.log?.("call busy",{callId:c.id,userId:other,reason:peerBusy.why});this.postRoom(c,"busy",userId,other);}
-        else void this.ring(c,userId,other).then((rang)=>{if(!rang)this.d.log?.("call notify not delivered",{callId:c.id,userId:other});}).catch((e)=>this.d.log?.("call notify failed",{callId:c.id,err:String((e as Error)?.message??e).slice(0,120)}));
+        else{
+          try{ringFailed=!(await this.ring(c,userId,other));if(ringFailed)this.d.log?.("call notify not delivered",{callId:c.id,userId:other});}
+          catch(e){ringFailed=true;this.d.log?.("call notify failed",{callId:c.id,err:String((e as Error)?.message??e).slice(0,120)});}
+        }
       }
     }
-    return {ok:true as const,call:this.info(c),media};
+    return {ok:true as const,call:this.info(c),media,...(ringFailed?{ringFailed:true,reason:"ring_failed",error:"Couldn't ring the other person"}:{})};
   }
 
   private async eventGate(event: OlcallEvent, callId: string, meta:OlcallEventMeta={}): Promise<OlcallFireResult> {
@@ -798,10 +832,28 @@ export class CallService {
     try{this.reportQuality(c,duration);}catch{/* telemetry only */}
   }
 
+  /** An accepted callee that is still Answering in olcall never reached media. Leaving must finish that exact invitation. */
+  private acceptedWithoutMedia(c:CallRec,userId:string){
+    const inv=c.invitation;const role=this.roleOf(c,userId);
+    // Standalone service tests intentionally have no relay. Their synthetic Accept is already a media join.
+    return this.d.olcallEvent&&inv&&inv.inviteeId===userId&&inv.answeredAt&&!inv.relayEnded&&c.fsmGeneration[role]===inv.id&&c.fsm[role]?.state==="answering"?inv:null;
+  }
+
+  private async endAcceptedWithoutMedia(c:CallRec,userId:string){
+    const inv=this.acceptedWithoutMedia(c,userId);if(!inv)return;
+    const role=this.roleOf(c,userId);inv.relayEnded=true;
+    const r=await this.eventGate("call:hangup",c.id,{invitationId:inv.id,ringTo:role});
+    if(c.invitation?.id===inv.id){
+      this.absorb(c,r,inv.id);
+      this.relayState(c,[inv.inviterId,inv.inviteeId],{invitationId:inv.id,sessionSeq:c.sessionSeq,invitationOnly:true});
+    }
+  }
+
   private releaseLinkOccupant(c:CallRec,userId:string){
     const link=c.link;if(!link||!link.joined.has(userId))return;
+    if(this.acceptedWithoutMedia(c,userId))void this.endAcceptedWithoutMedia(c,userId).catch(e=>this.logRingEnd(c,e));
     const role=this.roleOf(c,userId);const wasPair=link.joined.size>=2;
-    link.joined.delete(userId);c.conns.delete(userId);c.goneSince.delete(userId);c.tokens.delete(userId);c.slots.delete(userId);c.detachedNotified?.delete(userId);c.detachedSince?.delete(userId);
+    link.joined.delete(userId);link.joinNotified.delete(userId);c.conns.delete(userId);c.goneSince.delete(userId);c.tokens.delete(userId);c.slots.delete(userId);c.detachedNotified?.delete(userId);c.detachedSince?.delete(userId);
     if(this.live.get(userId)===c.id)this.live.delete(userId);
     for(const other of link.joined)this.d.emitUser(other,"call:peer",{callId:c.id,userId,online:false,left:true});
     c.phase=link.joined.size===2?"active":"calling";
@@ -816,6 +868,7 @@ export class CallService {
     const inv=c.invitation;
     if(inv&&!inv.outcome&&(inv.inviterId===userId||inv.inviteeId===userId))
       await this.endRing(c,inv.inviterId===userId?"cancelled":"declined",userId);
+    if(this.acceptedWithoutMedia(c,userId))await this.endAcceptedWithoutMedia(c,userId);
     this.releaseLinkOccupant(c,userId);
     this.d.log?.("call link left",{callId:c.id,userId});
     return {ok:true as const,call:this.info(c)};
@@ -828,7 +881,7 @@ export class CallService {
 
   private finishInvitation(c:CallRec,outcome:CallOutcome,_userId?:string){
     const inv=c.invitation;if(!inv||inv.outcome)return;
-    inv.outcome=outcome;inv.endedAt=this.now();c.outcome=outcome;c.endedAt=inv.endedAt;
+    inv.outcome=outcome;inv.endedAt=this.now();inv.relayEnded=true;c.outcome=outcome;c.endedAt=inv.endedAt;
     if(c.timer)clearTimeout(c.timer);c.timer=null;
     if(c.link)c.phase=c.link.joined.size===2?"active":"calling";
     if(c.pushed)this.d.push?.cancel(inv.inviteeId,c.id,outcome==="missed"?"timeout":"cancelled",inv.id);

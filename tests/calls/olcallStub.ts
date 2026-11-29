@@ -1,37 +1,82 @@
-// A stand-in for the olcall Go server's POST /v1/call-event in the integration tests. The backend now rings only after
-// the call server's callee leg reports Ringing (strict gate), so every test process gets this stub answering exactly as
-// olcall/server/events.go applyRequest does for the happy path: call:start -> both legs Ringing, anything else 200.
-// It does not verify the HMAC (olcallEvent.test.ts pins the token byte-for-byte against the Go vector).
+// A stand-in for olcall's POST /v1/call-event in integration tests. It mirrors the durable-room parts of events.go:
+// directed rings, per-leg seq, fresh non-live successor legs, and 409 while a different invitation is unfinished.
+// It does not verify HMAC (olcallEvent.test.ts pins the token byte-for-byte against the Go vector).
 import { createServer } from "node:http";
+import type { OlcallLegSnapshot } from "../../server/calls/olcallToken";
+
+type LegName = "caller" | "callee";
+type StubLeg = { state: OlcallLegSnapshot["state"]; seq: number; event: string; live: boolean };
+type StubCall = { legs: Record<LegName, StubLeg>; invitationId: string; ringTo: LegName; done: boolean };
+const calls = new Map<string, StubCall>();
+const freshLeg = (): StubLeg => ({ state: "idle", seq: 0, event: "", live: false });
+const freshCall = (): StubCall => ({ legs: { caller: freshLeg(), callee: freshLeg() }, invitationId: "", ringTo: "callee", done: false });
+const snap = (callId: string, leg: LegName, value: StubLeg): OlcallLegSnapshot => ({ callId, leg, state: value.state, seq: value.seq, event: value.event });
+const snapshots = (callId: string, call: StubCall) => ({ caller: snap(callId, "caller", call.legs.caller), callee: snap(callId, "callee", call.legs.callee) });
+const transition = (call: StubCall, leg: LegName, state: StubLeg["state"], event: string) => {
+  const target = call.legs[leg];target.state = state;target.event = event;target.seq += 1;
+};
+
+/** Test-only media-socket progress: this is what completes an accepted invitation in the real olcall server. */
+export function olcallStubMedia(callId: string, leg: LegName, joined: boolean) {
+  const call = calls.get(callId);if (!call) return;
+  const target = call.legs[leg];target.live = joined;
+  transition(call, leg, joined ? "in_room" : "terminal", joined ? "joined" : "hangup");
+  if (joined && call.invitationId && call.ringTo === leg) call.done = true;
+}
+
+export function olcallStubState(callId: string) {
+  const call = calls.get(callId);
+  return call ? { invitationId: call.invitationId, done: call.done, ...snapshots(callId, call) } : null;
+}
 
 process.env.OLCALL_TOKEN_SECRET ||= "olcall-integration-test-secret-0123456789";
 if (!process.env.OLCALL_EVENT_URL) {
-  const calls = new Map<string, { caller: string; callee: string; seq: number; invitationId?: string }>();
   const srv = createServer((req, res) => {
     let body = "";
     req.on("data", (d) => { body += d; });
     req.on("end", () => {
-      let callId = "", event = "", invitationId = "";
+      let callId = "", event = "", invitationId = "", ringTo: LegName = "callee";
       try {
         const token = String(JSON.parse(body).token ?? "");
-        ({ callId, event, invitationId = "" } = JSON.parse(Buffer.from(token.split(".")[0], "base64url").toString("utf8")));
+        const claims = JSON.parse(Buffer.from(token.split(".")[0], "base64url").toString("utf8"));
+        ({ callId, event, invitationId = "" } = claims);if (claims.ringTo === "caller" || claims.ringTo === "callee") ringTo = claims.ringTo;
       } catch { res.writeHead(400).end(); return; }
-      // the happy-path slice of states.go: start -> Ringing, link -> Idle, accept -> Answering, any terminal request -> Terminal
-      const legs = (calls.get(callId) ?? (event === "call:start" || event === "call:link" ? { caller: "idle", callee: "idle", seq: 0 } : null));
       res.setHeader("content-type", "application/json");
-      if (!legs) { res.writeHead(404).end("{}"); return; }
-      calls.set(callId, legs);
-      // A successor invitation prepares fresh non-live legs in the same durable room. A repeated terminal generation
-      // remains absorbed, matching the relay's invitation-id guard instead of permanently tombstoning the room id.
-      const successor=event==="call:start"&&!!invitationId&&legs.invitationId!==invitationId;
-      if(successor)for(const k of ["caller","callee"] as const)if(legs[k]==="terminal")legs[k]="idle";
-      const next: Record<string, string> = { "call:start": "ringing", "call:accept": "answering" };
-      if (event !== "call:link") for (const k of ["caller", "callee"] as const) if (legs[k] !== "terminal") legs[k] = next[event] ?? "terminal"; // call:link: both legs stay Idle until joined
-      if(successor)legs.invitationId=invitationId;
-      legs.seq += 1;
-      const snap = (leg: "caller" | "callee") => ({ callId, leg, state: legs[leg], seq: legs.seq, event });
-      res.writeHead(200);
-      res.end(JSON.stringify({ caller: snap("caller"), callee: snap("callee") }));
+      let call = calls.get(callId);
+      if (!call && (event === "call:start" || event === "call:link")) { call = freshCall();calls.set(callId, call); }
+      if (!call) { res.writeHead(404).end("{}");return; }
+
+      if (event === "call:start") {
+        if (call.invitationId && call.invitationId !== invitationId && !call.done) {
+          res.writeHead(409).end(JSON.stringify(snapshots(callId, call)));return;
+        }
+        if (call.invitationId === invitationId) { res.writeHead(200).end(JSON.stringify(snapshots(callId, call)));return; }
+        // prepareLinkRingLocked: only non-live slots get a new LegMachine, whose seq restarts at zero.
+        for (const leg of ["caller", "callee"] as const) if (!call.legs[leg].live) call.legs[leg] = freshLeg();
+        call.invitationId = invitationId;call.ringTo = ringTo;call.done = false;
+        // Keep the established request-event contract: each pre-join leg enters Ringing with its own seq 1.
+        // ringTo directs invitation terminal handling; it must not leave the inviter with a stale Idle projection.
+        for (const leg of ["caller", "callee"] as const) if (!call.legs[leg].live) transition(call, leg, "ringing", event);
+      } else if (event === "call:accept") {
+        if (call.invitationId && call.invitationId !== invitationId) {
+          res.writeHead(409).end(JSON.stringify(snapshots(callId, call)));return;
+        }
+        if (!call.done) {
+          if (call.legs[ringTo].live) call.done = true;
+          else for (const leg of ["caller", "callee"] as const) if (!call.legs[leg].live) transition(call, leg, "answering", event);
+        }
+      } else if (event !== "call:link") {
+        // Terminal events for another generation are idempotent no-ops. A matching terminal completes the invitation.
+        if (!invitationId || call.invitationId === invitationId) {
+          call.done = true;
+          for (const leg of ["caller", "callee"] as const) {
+            if (event === "call:end" || leg === ringTo) {
+              call.legs[leg].live = false;transition(call, leg, "terminal", event);
+            }
+          }
+        }
+      }
+      res.writeHead(200).end(JSON.stringify(snapshots(callId, call)));
     });
   });
   srv.listen(0, "127.0.0.1", () => {
