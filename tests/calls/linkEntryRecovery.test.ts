@@ -44,19 +44,17 @@ test("header get-or-create retries transient resolve failures, then joins the fr
   });
 });
 
-test("revoked URL opened by a pair member resolves the current room and never surfaces the former room error", async () => {
+test("Donny t6288u: an owner-revoked URL opened by a pair member is denied; the page never follows it to another room", async () => {
   await fastDelays(async () => {
     const events: string[] = [];
     const e = fixture((event) => {
       events.push(event);
-      if (event === "call:get") return { ok: false, error: "This call link was revoked", call: OLD };
-      if (event === "call:link") return { url: "/call/current_room", call: CURRENT };
-      if (event === "call:join") return { ok: true, call: CURRENT, media: MEDIA };
-      throw new Error(event);
+      if (event === "call:get") return { ok: false, error: "This call link was revoked", reason: "revoked", call: OLD };
+      throw new Error(`unexpected ${event}`);
     });
     const result = await e.openFromLink(OLD.id, false);
-    assert.deepEqual(result, { peerId: "b", ended: false });
-    assert.deepEqual(events, ["call:get", "call:link", "call:join"]);
+    assert.equal(result.ended, true); assert.equal(result.error, "This call link was revoked");
+    assert.deepEqual(events, ["call:get"]);
   });
 });
 

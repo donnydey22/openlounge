@@ -393,25 +393,14 @@ export class CallEngine {
       if (!g.call) return { peerId: null, ended: true, error: g.error || "This call isn't available" };
       const c = g.call;
       const peerId = c.callerId === this.meId ? c.calleeId : c.callerId;
-      const pairMember = c.callerId === this.meId || c.calleeId === this.meId;
-      // A revoke may race the initial call:get. Only this URL's pair members may follow it to the pair's current room;
-      // outside holders retain the authoritative revoked response from the server.
-      if (pairMember && c.link && (c.roomRevoked || c.phase === "ended")) {
-        const recovered = await this.openPeerLink(peerId, false);
-        if (recovered.ok) return { peerId, ended: false };
-        return { peerId, ended: true, error: recovered.offline ? "You're offline" : "Call room unavailable" };
-      }
+      // Donny t6288u: a deliberate owner revoke is final for everyone, pair members included. The page never follows a
+      // revoked URL to another room; the DM header button is the explicit way to open the pair's current room.
       if (!g.ok) return { peerId, ended: true, error: g.error || "This call isn't available" };
       if (c.phase === "ended") return { peerId, ended: true, error: c.roomRevoked ? "This call link was revoked" : "Call ended" };
       // Opening the canonical URL (or a historical alias) is the Accept gesture. There is no link-level prejoin or
       // second ringing gate: joinLink starts camera + microphone and the server authoritatively completes this ring.
       if (c.link) {
         const ok = await this.joinLink(c);
-        if (!ok && pairMember && /revoked|Room changed|Call ended/i.test(this.s.error ?? "")) {
-          const recovered = await this.openPeerLink(peerId, false);
-          if (recovered.ok) return { peerId, ended: false };
-          return { peerId, ended: true, error: recovered.offline ? "You're offline" : "Call room unavailable" };
-        }
         return { peerId, ended: !ok, ...(ok ? {} : { error: this.s.error || "Call room unavailable" }) };
       }
       if (c.calleeId === this.meId && c.phase !== "active") {
