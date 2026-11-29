@@ -47,3 +47,24 @@ test("missed call push: Call back deep link; skipped in the foreground", async (
   await fg.n.registerToken("u_b", "tok-b-0123456789abcdef0123456789", "ios");
   assert.equal(await fg.n.missedCall({ fromId: "u_a", toId: "u_b", fromName: "Donny Dey" }), "skip:foreground");
 });
+
+// Round 6 (Donny 11:11/11:12 MST): the DM header VIDEO call must always ring Android (full-screen CallStyle). The ring
+// shared the 30/h DM push cap, so a callee in an active chat silently got no call_incoming. Video rings are exempt
+// and do not consume the DM budget; audio-call behaviour is unchanged (scope: video button only).
+test("video call ring is never dropped by the DM hourly cap and does not consume it", async () => {
+  const { n, sender } = mk();
+  await n.registerToken("u_b", "tok-b-0123456789abcdef0123456789", "android");
+  for (let i = 0; i < 30; i++) assert.equal(await n.dm({ fromId: `u_${i}`, toId: "u_b", text: "hi", fromName: "X" }), "sent");
+  assert.equal(await n.dm({ fromId: "u_x", toId: "u_b", text: "hi", fromName: "X" }), "skip:cap");
+  for (let i = 0; i < 5; i++) assert.equal(await n.callIncoming("u_b", { ...call, id: `cv${i}` }), "sent");
+  assert.equal(last(sender).type, "call_incoming");
+  assert.equal(last(sender).data.video, "1");
+  assert.equal(await n.callIncoming("u_b", { ...call, id: "ca", video: false }), "skip:cap"); // audio: unchanged
+});
+
+test("video rings do not count against the DM cap", async () => {
+  const { n } = mk();
+  await n.registerToken("u_b", "tok-b-0123456789abcdef0123456789", "android");
+  for (let i = 0; i < 40; i++) assert.equal(await n.callIncoming("u_b", { ...call, id: `cv${i}` }), "sent");
+  assert.equal(await n.dm({ fromId: "u_a", toId: "u_b", text: "hi", fromName: "X" }), "sent");
+});

@@ -102,7 +102,7 @@ export class Notifier {
    * while one of them is visible (same rule as DMs: the in-app banner already showed it). Same gates either way.
    * opts.skipPlatforms: leave those devices out (calls: the iPhone already rings through CallKit).
    */
-  async deliver(userId: string, type: NotifType, msg: PushMessage, opts: { dedupeKey?: string; dedupeMs?: number; live?: { actorId?: string; roomId?: string }; skipPlatforms?: Platform[] } = {}): Promise<Outcome> {
+  async deliver(userId: string, type: NotifType, msg: PushMessage, opts: { dedupeKey?: string; dedupeMs?: number; live?: { actorId?: string; roomId?: string }; skipPlatforms?: Platform[]; uncapped?: boolean } = {}): Promise<Outcome> {
     if (this.d.isBot?.(userId)) return "skip:bot";
     const now = this.now();
     const prefs: NotifPrefs = await this.d.repo.getPrefs(userId);
@@ -119,7 +119,8 @@ export class Notifier {
     }
     const capKey = `${type === "dm" ? "dm" : "all"}|${userId}`;
     const recent = this.pruneWindow(this.hourly.get(capKey) ?? [], now);
-    if (recent.length >= (type === "dm" ? DM_HOURLY_CAP : HOURLY_CAP)) return "skip:cap";
+    // opts.uncapped: a ringing DM header video call is never dropped by (nor counted against) the hourly cap.
+    if (!opts.uncapped && recent.length >= (type === "dm" ? DM_HOURLY_CAP : HOURLY_CAP)) return "skip:cap";
 
     const tokens = (await this.d.repo.tokensFor(userId)).filter((t) => !opts.skipPlatforms?.includes(t.platform));
     const live = opts.live && this.d.inApp ? opts.live : null;
@@ -128,7 +129,7 @@ export class Notifier {
     const mark = () => {
       if (opts.dedupeKey) this.dedupe.set(`${userId}|${opts.dedupeKey}`, now);
       if (ACTIVE_ROOM_TYPES.includes(type)) this.lastActiveRoom.set(userId, now);
-      this.hourly.set(capKey, [...recent, now]);
+      if (!opts.uncapped) this.hourly.set(capKey, [...recent, now]);
     };
     let shown = false;
     if (live) {
@@ -186,7 +187,7 @@ export class Notifier {
       tag: `call:${call.id}`,
       url: `/call/${call.id}`,
       data: { callId: call.id, invitationId: call.invitationId??"", callerId, callerName: caller.name, callerPhoto: caller.photoUrl?.startsWith("http") ? caller.photoUrl : "", video: call.video ? "1" : "0", expiresAt: String(call.expiresAt), peerId: callerId, ...(opts.declineToken ? { declineToken: opts.declineToken } : {}) },
-    }, opts.skipIos ? { skipPlatforms: ["ios"] } : {});
+    }, { ...(opts.skipIos ? { skipPlatforms: ["ios" as Platform] } : {}), ...(call.video ? { uncapped: true } : {}) });
   }
 
   /** A pair member entered through a durable link. This is an ordinary alert, never a ring or a VoIP push. */
