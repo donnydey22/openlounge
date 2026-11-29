@@ -16,6 +16,10 @@ export const DISCONNECT_GRACE_MS = 2_500;
 export const RESTART_BACKOFF_MS = [0, 1_000, 2_000, 4_000, 8_000];
 export const RECOVERY_MAX_MS = 45_000;
 export const FIRST_CONNECT_MS = 2_500;
+/** Stalled-pair check (Donny t6289u): after ICE+DTLS report connected, the selected candidate pair must show
+ *  responsesReceived > 0 within this window; if it never does, ONE ICE restart through the normal ladder. A pair that
+ *  answers at any point in the window (slow but converging) is never restarted. */
+export const STALLED_PAIR_GRACE_MS = 500;
 
 export class NetworkRecovery {
   private timer: ReturnType<typeof setTimeout> | null = null;
@@ -24,6 +28,7 @@ export class NetworkRecovery {
   private stopped = false;
   private firstTimer: ReturnType<typeof setTimeout> | null = null;
   private everConnected = false;
+  private stallRestarted = false;
   constructor(private h: RecoveryHooks, private now: () => number = Date.now) {}
 
   onTransportState(state: RTCIceConnectionState) {
@@ -51,6 +56,16 @@ export class NetworkRecovery {
     if (this.firstTimer) clearTimeout(this.firstTimer);
     this.firstTimer = null;
     this.healthy();
+  }
+
+  /** Connected but the selected pair got zero STUN responses for STALLED_PAIR_GRACE_MS: one restart per call, via the
+   *  same single restart path (schedule → hooks.restart → iceRestart offer with iceRestart:true). Returns whether it fired. */
+  onStalledPair(): boolean {
+    if (this.stopped || this.stallRestarted) return false;
+    this.stallRestarted = true;
+    this.h.log?.("stalled-pair", { graceMs: STALLED_PAIR_GRACE_MS });
+    this.schedule(0);
+    return true;
   }
 
   /** browser went online / network type changed: restart promptly (Signal restarts ICE on network change) */

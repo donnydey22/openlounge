@@ -6,7 +6,7 @@ import type { CallMedia, TurnIceServer } from "../../types";
 import { AudioPlayback } from "./AudioPlayback";
 import { BrowserAudioOwner } from "./BrowserAudioOwner";
 import { CallFailure, fromSignalingError } from "./CallFailures";
-import { NetworkRecovery } from "./NetworkRecovery";
+import { NetworkRecovery, STALLED_PAIR_GRACE_MS } from "./NetworkRecovery";
 
 export interface RtcSocket {
   on(ev: string, fn: (d: unknown) => void): void;
@@ -260,11 +260,14 @@ export class CallSession {
 
   private mark(k: string) { if (this.t[k] === undefined) this.t[k] = Date.now(); }
 
-  /** Read-only join timing after connectionState "connected": selected pair's first STUN response, first inbound audio
-   *  packet, first decoded audio energy. Logs one "rtc-timing" line per connect epoch. Never changes transport. */
+  /** After connectionState "connected": join timing (selected pair's first STUN response, first inbound audio packet,
+   *  first decoded audio energy; one "rtc-timing" line per connect epoch) and the stalled-pair check. The only transport
+   *  action is NetworkRecovery.onStalledPair() when a pair WAS found and never answered within STALLED_PAIR_GRACE_MS;
+   *  no pair, no stats or any response means no restart. */
   private watch(pc: RTCPeerConnection) {
     if (this.probe || typeof pc.getStats !== "function") return;
     const from = Date.now();
+    let responded = false, sawPair = false, stallChecked = false;
     const tick = async () => {
       this.probe = null;
       if (this.pc !== pc || this.phase === "closed") return;
@@ -275,11 +278,16 @@ export class CallSession {
         audio = [...(rep as unknown as Map<string, any>).values()].find((r) => r.type === "inbound-rtp" && r.kind === "audio");
       } catch { /* stats unavailable: timing only */ }
       if (this.pc !== pc || (this.phase as SessionPhase) === "closed") return;
-      if (pair && (pair.responsesReceived ?? 0) > 0) this.mark("pairResponse");
+      if (pair) sawPair = true;
+      if (pair && (pair.responsesReceived ?? 0) > 0) { responded = true; this.mark("pairResponse"); }
+      if (!stallChecked && Date.now() - from >= STALLED_PAIR_GRACE_MS) {
+        stallChecked = true;
+        if (sawPair && !responded) { this.o.log?.("stalled-pair-detected", { ms: Date.now() - from }); this.recovery.onStalledPair(); }
+      }
       if (pair && (pair.bytesReceived ?? 0) > 0) this.mark("pairBytes");
       if (audio && (audio.packetsReceived ?? 0) > 0) this.mark("firstAudioPacket");
       if (audio && ((audio.totalAudioEnergy ?? 0) > 0 || (audio.audioLevel ?? 0) > 0)) this.mark("firstAudioHeard");
-      const done = this.t.pairResponse !== undefined && this.t.firstAudioPacket !== undefined && this.t.firstAudioHeard !== undefined;
+      const done = (responded || stallChecked) && this.t.firstAudioPacket !== undefined && this.t.firstAudioHeard !== undefined;
       if (done || Date.now() - from >= TIMING_WATCH_MS) { this.o.log?.("rtc-timing", this.timing()); return; }
       this.probe = setTimeout(() => void tick(), STATS_POLL_MS);
     };
