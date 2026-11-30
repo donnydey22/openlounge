@@ -1,25 +1,26 @@
 // ONE source for the native builds offered on /download: the page labels AND the iOS install manifest
 // (/downloads/openlounge-ios.plist route) both read this, so a version label can never drift from the file.
 /** Android69: signed 0.3.52 (versionCode 69) from ol-phase3-impl 7154964 = 68 + Phase 3 + incoming-call banner + fix2 overlay suppression. Unit tests 108 pass. Physical-device calls not yet run. */
-/** Android72: signed 0.3.55 (versionCode 72) from chk-android ol-round6-middle-link 9c29826 (no minimize chevron / green in-call bar; middle ➕ posts a link only via the page). Unit tests 133/0; physical-device calls not yet run. */
+/** Android73: signed 0.3.56 (versionCode 73) from chk-android ol-round6-android73 903404b (round 6: marimba caller ringback as the only ringback, verified page watchdog; join chime in posted rooms; ToneGenerator + call:outgoing ringback deleted). Unit tests 136/0; physical-device calls not yet run. */
+/** (was current) Android72: signed 0.3.55 (versionCode 72) from chk-android ol-round6-middle-link 9c29826 (no minimize chevron / green in-call bar; middle ➕ posts a link only via the page). Unit tests 133/0; physical-device calls not yet run. */
 /** (was current) Android71: signed 0.3.54 (versionCode 71) from chk-android ol-round6-caller-banner 906cfb9 (caller banner on header video, no "Connecting" text anywhere, native ringback while ringing, banner holds for first remote frame). Unit tests 134/0; physical-device calls not yet run. */
 /** (was current) Android70: signed 0.3.53 (versionCode 70) from chk-android ol-round4 136d0a7 (round 6: Connecting screen removed, in-room UI on every call path). Unit tests 126/126; physical-device calls not yet run. */
 export const ANDROID_RELEASE = {
+  version: "0.3.56",
+  build: 73,
+  file: "/downloads/openlounge-0.3.56-73.apk",
+  size: "42.6 MB",
+  sha256: "45a42e6771fb956cf00db25bd90f4d4cb307287b5490314104766a68977d88e5",
+  qualifier: "test",
+} as const;
+/** Previous Android build offered on /download: 0.3.55 (72) test. Kept as an unlinked rollback file (stays in public/downloads and direct-hosted; restore = swap these two objects).
+ *  71, 70, 69, 68, 67, 66, 65, 64, 63, 62, 61, 60, 59, 58 test-logs, 57, 55, 54 call-integration, 54 call-log (openlounge-0.3.37-54.apk), 53 (0.3.36) and 52 (0.3.35) also stay in public/downloads and direct-hosted. */
+export const ANDROID_FALLBACK = {
   version: "0.3.55",
   build: 72,
   file: "/downloads/openlounge-0.3.55-72.apk",
   size: "42.6 MB",
   sha256: "1368878e73bb99d3c7c0c6829e4eb14035ce612f3b5c20f554af8ce389700e10",
-  qualifier: "test",
-} as const;
-/** Previous Android build offered on /download: 0.3.54 (71) test. Kept as an unlinked rollback file (stays in public/downloads and direct-hosted; restore = swap these two objects).
- *  70, 69, 68, 67, 66, 65, 64, 63, 62, 61, 60, 59, 58 test-logs, 57, 55, 54 call-integration, 54 call-log (openlounge-0.3.37-54.apk), 53 (0.3.36) and 52 (0.3.35) also stay in public/downloads and direct-hosted. */
-export const ANDROID_FALLBACK = {
-  version: "0.3.54",
-  build: 71,
-  file: "/downloads/openlounge-0.3.54-71.apk",
-  size: "42.6 MB",
-  sha256: "ccea26c7be755917f8e0b1c8c484d6762fe832c5842fe5dccfdb8f08323f1462",
 } as const;
 export const ANDROID_SIGNER_SHA256 = "62e043661294c5e6c449f01c1cac09b5feadd916e4993dd4bc391af32a04be05";
 
@@ -128,25 +129,26 @@ export const IOS_ARCHIVED_B113 = {
 } as const;
 /** iOS128, iOS130, both iOS131 files, iOS131 call-integration, iOS132, iOS135 and iOS136 remain in public/downloads and direct-hosted (unlinked). */
 /** iOS137 also stays in public/downloads and direct-hosted (unlinked). */
-/** iOS147 (0.4.0 build 147, Xcode 27.1 SDK) does not open on iOS 27 (needs UIScene). Its file stays in public/downloads and direct-hosted, unlinked. 150 is the rollback file (restore = swap these two objects). 149, 148, 146, 145 and older also stay. */
+/** iOS147 (0.4.0 build 147, Xcode 27.1 SDK) does not open on iOS 27 (needs UIScene). Its file stays in public/downloads and direct-hosted, unlinked. 151 is the rollback file (restore = swap these two objects). 150, 149, 148, 146, 145 and older also stay. */
 export const IOS_FALLBACK = {
-  version: "0.4.0",
-  build: 150,
-  bundleId: "com.donnydey.openlounge",
-  file: "/downloads/openlounge-ios-0.4.0-b150.ipa",
-  size: "10.1 MB",
-  sha256: "73605f2032fb20606ebbb62fd39ab279265e228a77b348a37553d862b3348bad",
-} as const;
-/** iOS151: signed ad-hoc 0.4.0 (build 151) from openlounge-ios ol-round6-middle-link 430ae15 (no minimize chevron / green in-call bar). Codemagic build 6b0d06adc8b3a85d7402aa0d (Xcode 26.6 / iphoneos26.5, XCTest 132/0, simulator launch smoke iOS 26.5 pass, AdHoc 3). Physical-device calls not yet run. */
-/** (was current) iOS150: signed ad-hoc 0.4.0 (build 150) from openlounge-ios ol-round6-caller-banner 09bc728. Codemagic build 6b0ce2988eeb8caf6f0e4503 (XCTest 132/0, smoke pass, AdHoc 3). */
-/** (was current) iOS149: signed ad-hoc 0.4.0 (build 149) from openlounge-ios ol-round4 1cd9fe7. Codemagic build 6b0c90c863d392de6447cc2e. */
-export const IOS_RELEASE = {
   version: "0.4.0",
   build: 151,
   bundleId: "com.donnydey.openlounge",
   file: "/downloads/openlounge-ios-0.4.0-b151.ipa",
   size: "10.1 MB",
   sha256: "f5ba9a5dcae7ea402e742d3ad1f2fc3d4a4ba6c0a13e733547c429524cb0262a",
+} as const;
+/** iOS152: signed ad-hoc 0.4.0 (build 152) from openlounge-ios ol-round6-ios152 ee717b0 (round 6: remote video surface mounted under the avatar until the first frame — fixes no remote video on iPhone since b149; native marimba ringback; join chime). Codemagic build 6b0d79904f0133635c68ed7f (Xcode 26.6, XCTest 135/0, simulator launch smoke pass, AdHoc 3). Physical-device calls not yet run. */
+/** (was current) iOS151: signed ad-hoc 0.4.0 (build 151) from openlounge-ios ol-round6-middle-link 430ae15 (no minimize chevron / green in-call bar). Codemagic build 6b0d06adc8b3a85d7402aa0d (Xcode 26.6 / iphoneos26.5, XCTest 132/0, simulator launch smoke iOS 26.5 pass, AdHoc 3). Physical-device calls not yet run. */
+/** (was current) iOS150: signed ad-hoc 0.4.0 (build 150) from openlounge-ios ol-round6-caller-banner 09bc728. Codemagic build 6b0ce2988eeb8caf6f0e4503 (XCTest 132/0, smoke pass, AdHoc 3). */
+/** (was current) iOS149: signed ad-hoc 0.4.0 (build 149) from openlounge-ios ol-round4 1cd9fe7. Codemagic build 6b0c90c863d392de6447cc2e. */
+export const IOS_RELEASE = {
+  version: "0.4.0",
+  build: 152,
+  bundleId: "com.donnydey.openlounge",
+  file: "/downloads/openlounge-ios-0.4.0-b152.ipa",
+  size: "10.2 MB",
+  sha256: "89bdd8e187c577187c270d9637d47dbcca9b6fc702f2ef9790d36c3961850fd1",
   qualifier: "test",
 } as const;
 
