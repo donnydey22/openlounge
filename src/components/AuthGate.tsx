@@ -16,7 +16,7 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
   if (PUBLIC_AUTH_PAGES.includes(pathname.replace(/\/+$/, ""))) return <>{children}</>;
   // A durable call URL is public only as a landing page. ?signin=1 mounts the normal AuthFlow at that same URL,
   // so the existing return path restores this exact room immediately after authentication.
-  if (status === "signedOut" && /^\/call\/[A-Za-z0-9_-]{1,64}\/?$/.test(pathname) && signin !== "1") return <>{children}</>;
+  if (status === "signedOut" && (/^\/call\/[A-Za-z0-9_-]{1,64}\/?$/.test(pathname) || /^\/r\/[a-z]{3}-[a-z]{4}-[a-z]{3}\/?$/.test(pathname)) && signin !== "1") return <>{children}</>;
   // public pages: shared profile links (/@handle → /u/handle), creator brand links (/r/<slug>), privacy notes and Terms of Use
   if (/^\/(u\/|r\/|@|%40|privacy|terms|download)/.test(pathname)) return <>{children}</>;
   // AuthFlow stays mounted from "signedOut" straight into post-signup onboarding steps

@@ -1494,10 +1494,11 @@ export function DmThread({
     if (!peer) return;
     setCallBusy(true);
     try {
-      // Resolve the pair's always-live room and post ONE fresh joinable card. Nothing joins, rings or opens a call screen.
+      // Round 6 A (Donny t6339u): every tap mints a NEW unique room (https://openlounge.app/r/abc-defg-hij) and posts
+      // ONE fresh joinable card at the end of the chat; the server alerts the other member once (in-app / push, never a
+      // ring). Nothing joins, rings or opens a call screen here. The pair's ring room is untouched.
       const r = await request<{ url: string; call?: CallInfo }>("call:link", { peerId: peer.id, join: false, post: true });
       if (!r.call?.link || !r.url) throw new Error("link");
-      resolvedRoomUrl.current = r.url;
       stickToBottom.current = true;
     } catch {
       toast("Couldn't post the link. Try again.");

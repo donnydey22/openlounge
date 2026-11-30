@@ -21,6 +21,7 @@ export function linkHarness(initialHook?: LinkHook) {
   const blocked = new Set<string>();
   const pushes: string[] = [];
   const posts: boolean[] = [];
+  const invites: { userId: string; callId: string; url: string }[] = [];
   const closed: string[] = [];
   const clock = { now: 1_700_000_000_000 };
   let sequence = 0;
@@ -47,7 +48,12 @@ export function linkHarness(initialHook?: LinkHook) {
     selectMedia: backend,
     now: () => clock.now,
     log: () => {},
-    push: { incoming: (_u, c) => { pushes.push(`incoming:${c.invitationId}`); }, repush: (_u, c) => { pushes.push(`repush:${c.invitationId}`); }, cancel: () => {} },
+    push: {
+      incoming: (_u, c) => { pushes.push(`incoming:${c.invitationId}`); }, repush: (_u, c) => { pushes.push(`repush:${c.invitationId}`); }, cancel: () => {},
+      // round 6 A: posted unique rooms only (invite on post, joined when the other member is backgrounded)
+      invite: (u, c, _by, url) => { pushes.push(`invite:${u}:${c.id}`); invites.push({ userId: u, callId: c.id, url }); },
+      joined: (u, c, by) => { pushes.push(`joined:${u}:${c.id}:${by.id}`); },
+    },
     olcallEvent: ((event: OlcallEvent, id: string, meta?: OlcallEventMeta) => {
       events.push({ event, id, meta }); return hook(event, id, meta);
     }) as never,
@@ -74,7 +80,7 @@ export function linkHarness(initialHook?: LinkHook) {
     },
   });
   return {
-    service, rows, events, emitted, messages, issued, connected, foreground, blocked, pushes, posts, closed, clock,
+    service, rows, events, emitted, messages, issued, connected, foreground, blocked, pushes, posts, invites, closed, clock,
     setHook: (next: LinkHook) => { hook = next; },
     terminations: () => terminations,
     flush: () => new Promise<void>((resolve) => setImmediate(resolve)),

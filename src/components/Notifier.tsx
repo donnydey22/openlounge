@@ -8,6 +8,8 @@ import type { ActivityNotice, ChatMessage, DirectMessage, RoomPresenceEvent, Roo
 import { nativePlatform } from "@/lib/native";
 import { NATIVE_NOTIFICATION_EVENT, parseNativePushNotice } from "@/lib/nativeNotification";
 import { firstName } from "@/lib/utils";
+import { isCallSlug } from "@/lib/calls/slug";
+import { playJoinChime } from "@/lib/calls/tones";
 import {
   getPermission,
   getSupport,
@@ -349,11 +351,30 @@ export function Notifier({ children }: { children: React.ReactNode }) {
       banner({ title: n.title, body: n.body || undefined, avatar, href: n.url, key: n.tag });
     };
 
+    // Round 6 A (Donny t6339u): the other member joined a link room YOU posted (/r/abc-defg-hij, never the ring room):
+    // "Keiko joined" banner + the join chime while you are not in that room (inside it the call engine chimes on her
+    // arrival). Hidden page: web OS notification; a hidden native app gets the server's ordinary push (never a ring).
+    const onCallJoined = (n: { callId?: unknown; by?: unknown; name?: unknown; url?: unknown }) => {
+      if (typeof n?.callId !== "string" || !isCallSlug(n.callId) || typeof n.by !== "string" || n.by === meIdRef.current) return;
+      const name = typeof n.name === "string" && n.name.trim() ? n.name.trim().slice(0, 80) : "Your pair member";
+      const body = `${name} joined your Open Lounge call — tap to join`;
+      const url = `/r/${n.callId}`;
+      const tag = `call-joined:${n.callId}:${n.by}`;
+      if (pageHidden()) {
+        if (!nativePlatform() && osEnabled()) void showOsNotification({ title: "Open Lounge", body, tag, url });
+        return;
+      }
+      banner({ title: "Open Lounge", body, href: url, key: tag });
+      if (!(window as unknown as { __olCallLive?: boolean }).__olCallLive) playJoinChime();
+    };
+
+    socket.on("call:joined", onCallJoined);
     socket.on("notify:activity", onActivity);
     socket.on("room:presence", onPresence);
     socket.on("chat:message", onChat);
     socket.on("dm:message", onDm);
     return () => {
+      socket.off("call:joined", onCallJoined);
       socket.off("notify:activity", onActivity);
       socket.off("room:presence", onPresence);
       socket.off("chat:message", onChat);

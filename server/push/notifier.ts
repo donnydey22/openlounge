@@ -190,6 +190,37 @@ export class Notifier {
     }, { ...(opts.skipIos ? { skipPlatforms: ["ios" as Platform] } : {}), ...(call.video ? { uncapped: true } : {}) });
   }
 
+  /** Posted unique call link (Donny t6339u-t6341u). An ordinary alert (in-app copy when visible, push when not):
+   *  never VoIP/PushKit, CallKit, an incoming-call screen, the call channel or a ringer loop. One per posted code. */
+  async callInvite(userId: string, call: { id: string }, by: { id: string; name: string }, url: string) {
+    const path = new URL(url, "https://openlounge.app").pathname;
+    return this.deliver(userId, "dm", {
+      type: "call_invite",
+      title: "Open Lounge",
+      body: `${by.name} posted an Open Lounge call link — tap to join`,
+      channel: "messages",
+      tag: `call-invite:${call.id}`,
+      url: path,
+      data: { callId: call.id, by: by.id, peerId: by.id },
+    }, // uncapped: a tap the poster made must reach the other member (Donny: "MUST alert"); one per code (dedupe), and
+      // createLink's own rate limit bounds the taps
+      { dedupeKey: `call-invite:${call.id}`, dedupeMs: 24 * 3600_000, live: { actorId: by.id }, uncapped: true });
+  }
+
+  /** A pair member entered a posted unique room while the other is backgrounded: ordinary push, never a ring. */
+  async callJoined(userId: string, call: { id: string }, by: { id: string; name: string }, at: number, url: string) {
+    if (this.d.isForeground(userId)) return "skip:foreground" as Outcome; // the in-app call:joined notice covers it
+    return this.deliver(userId, "dm", {
+      type: "call_joined",
+      title: "Open Lounge",
+      body: `${by.name} joined your Open Lounge call — tap to join`,
+      channel: "messages",
+      tag: `call-joined:${call.id}:${by.id}`,
+      url: new URL(url, "https://openlounge.app").pathname,
+      data: { callId: call.id, by: by.id, at: String(at), peerId: by.id },
+    }, { dedupeKey: `call-joined:${call.id}:${by.id}`, dedupeMs: 60_000, uncapped: true });
+  }
+
   /** stop the native ring UI (caller hung up / answered elsewhere / timeout) */
   async callCancel(calleeId: string, callId: string, reason: string, invitationId?: string) {
     const tokens = await this.d.repo.tokensFor(calleeId);

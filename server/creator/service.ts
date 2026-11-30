@@ -264,7 +264,8 @@ export class CreatorService {
     const slug = b.slug !== undefined ? clean(b.slug, 30).toLowerCase() : (cur?.slug ?? "");
     if (slug) {
       if (!/^[a-z0-9](?:[a-z0-9-]{1,28}[a-z0-9])$/.test(slug)) return { ok: false as const, status: 400, error: "Links use 3–30 letters, numbers or dashes" };
-      if (RESERVED.has(slug)) return { ok: false as const, status: 409, error: "That link is reserved" };
+      // /r/abc-defg-hij is a posted call room code (server/calls/slug.ts): never a brand link
+      if (RESERVED.has(slug) || /^[a-z]{3}-[a-z]{4}-[a-z]{3}$/.test(slug)) return { ok: false as const, status: 409, error: "That link is reserved" };
       const taken = this.branding.all().find((x) => x.slug === slug && x.id !== uid);
       if (taken) return { ok: false as const, status: 409, error: "That link is taken" };
     }

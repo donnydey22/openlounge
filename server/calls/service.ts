@@ -7,6 +7,7 @@
 // Every ended call leaves one service message in the DM (store.appendCallMessage).
 import { OLCALL_EVENT_TIMEOUT_MS, phaseOfLeg, type OlcallEvent, type OlcallFireResult, type OlcallLegSnapshot } from "./olcallToken";
 import { randomUUID } from "node:crypto";
+import { isCallSlug, newCallSlug } from "./slug";
 import type { CallInfo, CallMedia, CallMeta, CallOutcome, CallPeer, CallPhase, TurnIceServer } from "../../src/lib/types";
 import type { CallMediaBackend } from "./mediaBackend";
 import type { OlcallEventMeta } from "./olcallToken";
@@ -104,6 +105,11 @@ export interface CallDeps {
     /** second ring attempt (no VoIP push: a duplicate CallKit report is unsafe); optional */
     repush?(calleeId: string, call: CallInfo): void;
     cancel(calleeId: string, callId: string, reason: string, invitationId?: string): void;
+    /** Posted unique link (Donny t6339u-t6341u): ordinary "X posted an Open Lounge call link — tap to join" alert.
+     *  In-app copy when visible, ordinary push when not. Never VoIP, CallKit, an incoming-call screen or a ringer. */
+    invite?(userId: string, call: CallInfo, by: CallPeer, url: string): void;
+    /** Posted unique link: "X joined your Open Lounge call" ordinary push for a backgrounded pair member. Never a ring. */
+    joined?(userId: string, call: CallInfo, by: CallPeer, at: number): void;
   };
   now?(): number;
   /** number of live sockets for a user (ring-delivery diagnostics only) */
@@ -556,7 +562,9 @@ export class CallService {
     await this.endRing(c,"declined",userId);return {ok:true as const,call:this.info(c)};
   }
 
-  private roomUrl(id:string){return `${this.d.publicOrigin ?? "https://openlounge.app"}/call/${id}`;}
+  private roomUrl(id:string){const o=this.d.publicOrigin ?? "https://openlounge.app";return isCallSlug(id)?`${o}/r/${id}`:`${o}/call/${id}`;}
+  /** A posted unique room (middle ➕): its id is a fresh 3-4-3 code, never the pair's canonical room. */
+  private isPost(c:CallRec){return isCallSlug(c.id);}
 
   private postRoom(c:CallRec,outcome:CallOutcome="pending",inviterId?:string,inviteeId?:string,fresh=false){
     const inv=c.invitation;const from=inviterId??inv?.inviterId??c.callerId;const to=inviteeId??inv?.inviteeId??(from===c.callerId?c.calleeId:c.callerId);
@@ -605,6 +613,7 @@ export class CallService {
   private async recoverPairLink(c:CallRec,userId:string):Promise<CallRec|null>{
     if(!c.link||(userId!==c.callerId&&userId!==c.calleeId)||!this.deadLink(c))return c;
     if(this.ownerRevoked(c))return null; // a deliberate owner revocation is final, pair members included (Donny t6288u)
+    if(this.isPost(c))return null; // a posted code never re-points to the pair's canonical room
     const peerId=userId===c.callerId?c.calleeId:c.callerId;
     const row=await this.resolvePair(userId,peerId);if(row.revokedAt)return null;
     const current=this.adoptLink(row);return current&&!this.deadLink(current)?current:null;
@@ -615,6 +624,7 @@ export class CallService {
     const pol = this.d.policy(creatorId, peerId);
     if (!pol.ok) return { ok: false, error: pol.error, reason: pol.reason };
     if (this.limited(creatorId)) return { ok: false, error: "Slow down a little. Try again in a few minutes.", reason: "rate" };
+    if (opts.post === true) return this.createPostLink(creatorId, peerId, video);
     // Resolve/get-or-create is also the recovery boundary. A revoke racing registration retries the pair lookup; it
     // never turns a dead stored link into a caller-facing error. Other failures retain their original semantics.
     for(let attempt=0;attempt<4;attempt++){
@@ -632,6 +642,36 @@ export class CallService {
         return {ok:true as const,call:this.info(c),url:this.roomUrl(c.id)};
       });
       if(result.ok||result.reason!=="revoked")return result;
+    }
+    return {ok:false,error:"Calls aren't available right now",reason:"calling_unavailable"};
+  }
+
+  /** Middle ➕ (Donny t6339u/t6341u): EVERY post is a brand-new room with a fresh Meet-style code
+   *  (openlounge.app/r/abc-defg-hij), a fresh joinable card at the end of the DM, and ONE ordinary invite notification
+   *  to the peer (in-app when visible, push when not). It never joins the poster, rings, or sends VoIP/CallKit.
+   *  Stored as a call_links row whose canonical_id is itself: excluded from the one-live-room-per-pair index and from
+   *  the pair resolver, so the header ring's canonical room is untouched; loaded on demand by id. */
+  private async createPostLink(creatorId:string,peerId:string,video:boolean):Promise<{ ok: true; call: CallInfo; url: string } | { ok: false; error: string; reason?: string }>{
+    const pairKey=[creatorId,peerId].sort().join(":");
+    for(let draw=0;draw<6;draw++){
+      const id=newCallSlug();
+      if(this.calls.has(id)||this.aliases.has(id))continue;
+      try{const have=await this.d.linkStore?.load(id);if(have?.length)continue;}
+      catch(e){this.d.log?.("call post link lookup failed",{err:String((e as Error)?.message??e).slice(0,120)});return {ok:false,error:"Call room unavailable",reason:"persistence_unavailable"};}
+      const row:CallLinkRow={id,callerId:creatorId,calleeId:peerId,createdAt:this.now(),ownerId:creatorId,pairKey,canonicalId:id,revokedAt:null,revokedBy:null};
+      try{await this.d.linkStore?.save(row);}
+      catch(e){this.d.log?.("call post link save failed",{err:String((e as Error)?.message??e).slice(0,120)});return {ok:false,error:"Call room unavailable",reason:"persistence_unavailable"};}
+      const c=this.adoptLink(row);if(!c)return {ok:false,error:"Calls aren't available right now",reason:"media_unavailable"};
+      return this.withJoinLock(c.id,async()=>{
+        c.video=video;c.everVideo=video;
+        const r=await this.eventGate("call:link",c.id);this.absorb(c,r);
+        if(r.status!==200){this.d.log?.("call link refused",{callId:c.id,status:r.status});return {ok:false as const,error:"Calls aren't available right now",reason:"calling_unavailable" as const};}
+        this.postRoom(c,"pending",creatorId,peerId,true);
+        const url=this.roomUrl(c.id);const by=this.d.peer(creatorId)??{id:creatorId,name:"Open Lounge user",color:"#64748B",photoUrl:null};
+        this.d.log?.("call link posted",{callId:c.id,by:creatorId,to:peerId});
+        this.d.push?.invite?.(peerId,this.info(c),by,url);
+        return {ok:true as const,call:this.info(c),url};
+      });
     }
     return {ok:false,error:"Calls aren't available right now",reason:"calling_unavailable"};
   }
@@ -778,8 +818,15 @@ export class CallService {
       link.hadPair=true;link.durationPosted=false;
     }
     this.postRoom(c,c.invitation?.outcome??(link.joined.size===2?"completed":"pending"));
-    // Donny t6333u-t6335u: entering the room never notifies the other person (no call:joined socket ping, no push).
-    // Only the DM header video icon rings (ringPeer below). A posted link card is the only invitation.
+    // Donny t6333u-t6335u: entering the pair's canonical room never notifies the other person. Posted unique rooms
+    // (t6339u-t6341u) do: the other pair member gets an in-app "X joined" notice (call:joined, which also plays the
+    // join chime) and, when backgrounded, an ordinary push. Never a ring, VoIP push or incoming-call screen.
+    if(this.isPost(c)&&!wasJoined&&(userId===c.callerId||userId===c.calleeId)){
+      const other=userId===c.callerId?c.calleeId:c.callerId;const at=this.now();
+      const by=this.d.peer(userId)??{id:userId,name:"Open Lounge user",color:"#64748B",photoUrl:null};
+      this.d.emitUser(other,"call:joined",{callId:c.id,by:userId,name:by.name,at,url:this.roomUrl(c.id),inRoom:link.joined.has(other)});
+      if(!this.d.isForeground(other))this.d.push?.joined?.(other,this.info(c),by,at);
+    }
     for(const other of link.joined)if(other!==userId)this.d.emitUser(other,"call:peer",{callId:c.id,userId,online:true});
     c.tokens.delete(userId); // no cached credential on a full join/rejoin
     const media=await this.media(c,userId);

@@ -250,7 +250,8 @@ export class Store {
   /** Durable pair rooms: Postgres in production; this map is only the single-process JSON development fallback. */
   private readonly memoryCallLinks = new Map<string,CallLinkRecord>();
   async saveCallLink(l:CallLinkRecord){
-    if(this.backend?.saveCallLink)return this.backend.saveCallLink(l);
+    // posted code rooms (canonical_id = own id) are inserted directly: user FKs must see users created since the last snapshot
+    if(this.backend?.saveCallLink){if(l.canonicalId===l.id)await this.flush(true);return this.backend.saveCallLink(l);}
     this.memoryCallLinks.set(l.id,{...l});
   }
   async resolveCallLink(creatorId:string,peerId:string,createdAt:number){

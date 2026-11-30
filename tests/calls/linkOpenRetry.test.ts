@@ -126,7 +126,7 @@ test("a retried resume answering 'no call' cannot end direct link entry", async 
 
 
 test("Call ended no longer hides Try again for a non-revoked link", () => {
-  const page = readFileSync("src/app/call/[id]/page.tsx", "utf8");
+  const page = readFileSync("src/components/calls/CallLinkView.tsx", "utf8") /* round 6: /call/[id] and /r/[slug] share CallLinkView */;
   assert.match(page, /\!\/revoked\/i\.test\(failure\)/);
   assert.doesNotMatch(page, /revoked\|ended\|isn't available/);
   assert.equal(/revoked/i.test("Call ended"), false);

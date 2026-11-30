@@ -1,6 +1,7 @@
 // Donny t6333u-t6335u (Nov 29 2026, IPA 150 phone test): the middle ➕ option must ONLY put a joinable link card in the
-// chat. No ring, no push, no banner for the other person, no call screen / auto-join / "Waiting for…" bar for the poster.
-// Tapping the card (either side) joins the always-live room. Must-pass gates G21-G25.
+// chat. No ring, no call screen / auto-join / "Waiting for…" bar for the poster. Tapping the card (either side) joins.
+// Round 6 (Donny t6339u-t6341u, Nov 30): every post is a NEW unique room (/r/abc-defg-hij) and alerts the other member
+// exactly once (call_invite: in-app / push, never a ring). Must-pass gates G21-G25 (+ postLinkUnique R6-A1..A7).
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -10,22 +11,26 @@ import { shouldReload } from "../../src/lib/staleReload";
 
 const src = (p: string) => readFileSync(p, "utf8");
 
-test("G21 middle post: 0 ring, 0 push, 0 notice, nobody joined, exactly one fresh card per post", async () => {
+test("G21 middle post: 0 ring, exactly 1 invite each, nobody joined, one fresh card per post in its own NEW room", async () => {
   const h = linkHarness();
   try {
+    const ids: string[] = [];
     for (let i = 0; i < 3; i++) {
       const r = await h.service.createLink("a", "b", true, { post: true });
-      assert.ok(r.ok);
+      assert.ok(r.ok); if (r.ok) ids.push(r.call.id);
     }
-    assert.deepEqual(h.pushes, []);
+    assert.equal(new Set(ids).size, 3, "a new room per post");
+    assert.deepEqual(h.pushes, ids.map((id) => `invite:b:${id}`), "exactly one invite per post, no ring push");
     assert.deepEqual(h.emitted.filter((e) => /^call:(incoming|joined|ringing|ringOut|peer)$/.test(e.event)), []);
     assert.equal(h.events.filter((e) => e.event === "call:start" || e.event === "call:accept").length, 0);
     assert.deepEqual(h.posts, [true, true, true], "each middle post asks for exactly one fresh card");
-    const id = h.messages[0].id;
-    assert.ok(h.messages.every((m) => m.id === id && m.outcome === "pending"), "same always-live room, joinable card");
-    const rec = (h.service as unknown as { calls: Map<string, { link: { joined: Set<string> } }> }).calls.get(id)!;
-    assert.equal(rec.link.joined.size, 0, "posting never joins anyone");
-    // bottom Create link (no post) keeps updating in place
+    assert.deepEqual(h.messages.map((m) => m.id), ids);
+    assert.ok(h.messages.every((m) => m.outcome === "pending"), "joinable cards");
+    for (const id of ids) {
+      const rec = (h.service as unknown as { calls: Map<string, { link: { joined: Set<string> } }> }).calls.get(id)!;
+      assert.equal(rec.link.joined.size, 0, "posting never joins anyone");
+    }
+    // bottom Create link (no post) keeps updating the canonical card in place
     await h.service.createLink("a", "b");
     assert.equal(h.posts.at(-1), false);
   } finally { h.service.dispose(); }
@@ -56,8 +61,8 @@ test("G22 the posted card joins the live room for either member, room stays live
       const empty = await h.service.get_(r.call.id, "a", `ga${i}`);
       assert.ok(empty.ok && empty.call && empty.call.phase !== "ended", "room alive when empty");
     }
-    assert.deepEqual(h.pushes, []);
-    assert.equal(h.emitted.filter((e) => e.event === "call:incoming" || e.event === "call:joined").length, 0);
+    assert.deepEqual(h.pushes.filter((p) => !p.startsWith("invite:") && !p.startsWith("joined:")), [], "never a ring push");
+    assert.equal(h.emitted.filter((e) => e.event === "call:incoming").length, 0);
   } finally { h.service.dispose(); }
 });
 

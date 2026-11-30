@@ -5,9 +5,17 @@ import Link from "next/link";
 import { BadgeCheck, CalendarClock, Loader2, Radio } from "lucide-react";
 import { TopBar } from "@/components/TopBar";
 import { brandPage, type BrandPage } from "@/lib/creator/client";
+import { CallLinkView } from "@/components/calls/CallLinkView";
+import { isCallSlug } from "@/lib/calls/slug";
 
-export default function BrandPageView({ params }: { params: Promise<{ slug: string }> }) {
+// openlounge.app/r/abc-defg-hij is a posted Open Lounge call room (Meet-style code, Donny t6339u-t6341u); any other
+// slug is a creator brand page. Creator links can never take the 3-4-3 shape (server/creator/service.ts).
+export default function RPage({ params }: { params: Promise<{ slug: string }> }) {
   const { slug } = use(params);
+  return isCallSlug(slug) ? <CallLinkView id={slug} /> : <BrandPageView slug={slug} />;
+}
+
+function BrandPageView({ slug }: { slug: string }) {
   const [p, setP] = useState<BrandPage | null | false>(null);
   useEffect(() => {
     brandPage(slug).then(setP).catch(() => setP(false));

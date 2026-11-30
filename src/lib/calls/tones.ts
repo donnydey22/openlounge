@@ -1,5 +1,6 @@
 // Call sounds — ONE shared ring controller for audio AND video calls (incoming ringtone, outgoing ringback), plus
-// busy / connected / hang-up blips. Synthesized (no files: nothing to 404, no CSP media-src, no cache).
+// busy / connected / hang-up blips. Synthesized, except the caller ringback (the marimba file, RINGBACK_URL) and the
+// posted-link join chime (JOIN_CHIME_URL), both same-origin files (Donny t6339u).
 //
 // Why it was silent before (fixed here):
 //  - Outgoing ringback only started when the callee's device acked ("Ringing…"); calls to a phone that wasn't online
@@ -41,6 +42,26 @@ const PATTERNS: Record<RingKind, { period: number; render: (add: (freqs: number[
   // outgoing: classic ringback 440 + 480 Hz, 1.5 s on / 3 s off (first burst starts immediately)
   outgoing: { period: 4.5, render: (add) => add([440, 480], 0, 1.5, 0.11) },
 };
+
+/** Caller ringback = Open Lounge's marimba ringer (the same ol_ring_facetime_style the phones ring with), 40 s,
+ *  one file with no loop seam (Donny t6339u B). Served same-origin (CSP media-src 'self'). */
+export const RINGBACK_URL = "/sounds/ol_ringback_marimba.mp3";
+/** Posted-link join chime (Donny t6339u A): its own sound, distinct from the marimba and the message blips. */
+export const JOIN_CHIME_URL = "/sounds/ol_join_chime.mp3";
+let ringbackBuf: AudioBuffer | null = null;
+let ringbackLoading: Promise<AudioBuffer | null> | null = null;
+function loadRingback(c: BaseAudioContext): Promise<AudioBuffer | null> {
+  if (ringbackBuf) return Promise.resolve(ringbackBuf);
+  if (typeof fetch === "undefined") return Promise.resolve(null);
+  return (ringbackLoading ??= fetch(RINGBACK_URL)
+    .then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(new Error(String(r.status)))))
+    .then((b) => c.decodeAudioData(b))
+    .then((b) => (ringbackBuf = b))
+    .catch(() => {
+      ringbackLoading = null;
+      return null;
+    }));
+}
 
 let cur: { stop: () => void; rearm: () => void; state: RingState } | null = null;
 let level: AnalyserNode | null = null;
@@ -247,8 +268,25 @@ export function startRing(kind: RingKind, opts: { video?: boolean; untilMs?: num
     // schedule the whole ring on the audio clock (immune to background-tab timer throttling; if the context is
     // suspended right now, currentTime is frozen and everything plays from the start once it resumes)
     const t0 = c.currentTime + 0.03;
-    const cycles = Math.ceil(ringMs / 1000 / p.period);
-    for (let k = 0; k < cycles; k++) p.render((freqs, at, dur, vol, type) => tone(c, master!, freqs, t0 + k * p.period + at, dur, vol, type));
+    if (kind === "outgoing") {
+      // marimba file on the audio clock, from the ring's own timeline position (decode may finish after the start)
+      const m = master;
+      void loadRingback(c).then((buf) => {
+        if (!buf || !alive || cur?.state !== state) return;
+        try {
+          const src = c.createBufferSource();
+          src.buffer = buf;
+          src.connect(m);
+          const off = Math.max(0, (typeof performance !== "undefined" ? performance.now() - startedAt : 0) / 1000);
+          src.start(c.currentTime + 0.01, Math.min(off, Math.max(0, buf.duration - 0.05)), Math.max(0.05, ringMs / 1000 - off));
+        } catch {
+          /* element path covers it */
+        }
+      });
+    } else {
+      const cycles = Math.ceil(ringMs / 1000 / p.period);
+      for (let k = 0; k < cycles; k++) p.render((freqs, at, dur, vol, type) => tone(c, master!, freqs, t0 + k * p.period + at, dur, vol, type));
+    }
     offState = onAudioState(() => {
       if (alive && c.state !== "running") resumeAudio();
       expose();
@@ -259,7 +297,9 @@ export function startRing(kind: RingKind, opts: { video?: boolean; untilMs?: num
   // iOS app: CallKit activates/reconfigures the AVAudioSession ~0.5–1 s after the ring starts; WKWebView's AudioContext
   // then often reports "running" while producing silence (ring "plays briefly then stops"). There the looped <audio>
   // element — a normal media-session player that survives the handoff — is the primary path, not a fallback.
-  const elementFirst = nativePlatform() === "ios";
+  // Outgoing ringback is a file (the marimba): the element is its primary path everywhere (Web Audio decodes the same
+  // file as the safety net).
+  const elementFirst = nativePlatform() === "ios" || kind === "outgoing";
   let lastPos: number | null = null;
   let stalls = 0;
   let revived = false;
@@ -316,7 +356,7 @@ export function startRing(kind: RingKind, opts: { video?: boolean; untilMs?: num
       return;
     }
     try {
-      const src = (wavCache[kind] ??= renderWav(kind));
+      const src = kind === "outgoing" ? new URL(RINGBACK_URL, window.location.href).href : (wavCache[kind] ??= renderWav(kind));
       if (e.src !== src) e.src = src;
       e.loop = false; // the WAV already spans the whole ring: no seam gaps
       e.volume = 1;
@@ -434,6 +474,22 @@ function blip(seq: [number[], number, number][]) {
   if (!c) return;
   const t = c.currentTime + 0.02;
   for (const [freqs, at, dur] of seq) tone(c, c.destination, freqs, t + at, dur, 0.09);
+}
+/** Posted unique link (Donny t6339u A): the other person just joined. Never touches a ring in progress and never uses
+ *  the ring element (its own element, same-origin file); quiet no-op where audio is locked. */
+let chimeEl: HTMLAudioElement | null = null;
+export function playJoinChime() {
+  if (typeof window === "undefined" || typeof Audio === "undefined") return;
+  (window as unknown as { __olJoinChimes?: number }).__olJoinChimes = ((window as unknown as { __olJoinChimes?: number }).__olJoinChimes ?? 0) + 1;
+  try {
+    chimeEl ??= new Audio(JOIN_CHIME_URL);
+    chimeEl.setAttribute("playsinline", "");
+    chimeEl.currentTime = 0;
+    chimeEl.volume = 1;
+    void chimeEl.play().catch(() => {});
+  } catch {
+    /* no media element */
+  }
 }
 /** line busy: 3 short beeps */
 export const playBusy = () => blip([0, 1, 2].map((i) => [[480, 620], i * 0.5, 0.25] as [number[], number, number]));

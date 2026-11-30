@@ -11,7 +11,8 @@ import type { CallInfo, CallMedia, CallOutcome, TurnIceServer } from "@/lib/type
 import type { RealtimeClient } from "@/lib/realtime";
 import { native, nativePlatform } from "@/lib/native";
 import { unlockAudio } from "@/lib/audioUnlock";
-import { playBusy, playConnected, playHangup, playRingback, playRingtone, rearmRing, ringing, stopTones } from "./tones";
+import { playBusy, playConnected, playHangup, playJoinChime, playRingback, playRingtone, rearmRing, ringing, stopTones } from "./tones";
+import { isCallSlug } from "./slug";
 import { CallSession } from "./rtc/CallSession";
 import { OlcallSignaling } from "./rtc/OlcallSignaling";
 import type { CallFailure } from "./rtc/CallFailures";
@@ -222,7 +223,9 @@ export class CallEngine {
   private set(patch: Partial<CallSnapshot>) {
     const was = this.s.reconnecting;
     const wasUi = this.s.ui;
+    const wasPeer = this.s.peerPresent;
     this.s = { ...this.s, ...patch, v: this.s.v + 1 };
+    if (!wasPeer && this.s.peerPresent) this.onPeerArrived();
     if (this.s.ui !== wasUi) this.connectingSince = this.s.ui === "connecting" ? Date.now() : null;
     if (this.s.reconnecting !== was) this.armStuckGuard();
     if (typeof window !== "undefined") (window as unknown as { __olCallLive?: boolean }).__olCallLive = this.busy;
@@ -256,7 +259,7 @@ export class CallEngine {
         if (r?.call && this.s.call?.id === call.id) this.onState({ call: r.call });
         if (!this.busy || this.s.call?.id !== call.id) return;
         if (this.s.ui !== "active" && this.s.ui !== "connecting") return;
-        if (this.deferNativeConnect || this.mediaConnected() || this.rejoining) return;
+        if (this.deferNativeConnect || this.ringConnectHold || this.mediaConnected() || this.rejoining) return;
         if (!this.rtc && !this.native) void this.rejoin("socket-back");
       })
       .catch(() => {});
@@ -580,8 +583,48 @@ export class CallEngine {
     this.media = media;
     if (r.call) this.set({ call: r.call });
     if (opts.ring) this.settleRingOut(c.id, r.call ?? null, !!r.ringFailed);
-    void this.connect(true);
+    if (this.holdsForRingback(c.id)) this.holdRingConnect(c.id);
+    else void this.connect(true);
     return true;
+  }
+
+  // ---------- caller ringback hold (round 6 B, Donny t6339u) ----------
+  /** iPhone caller of a header ring: the app's call audio session (VoiceChat + voice processing) silences any other
+   *  audio, so with media up at the tap the ringback was inaudible (5:43 AM MST Nov 30: page ring-start 02.266, native
+   *  session active 02.886, voice engine 03.442, her answer 13.2). The page is already in the room (call:join done,
+   *  banner + server ring unchanged); only the native media start waits until the ring settles (accepted / cancelled /
+   *  none / declined / missed) or the ring window passes. Android / browsers are unchanged (their ringback is audible
+   *  with media up). */
+  private ringConnectHold: { callId: string; timer: ReturnType<typeof setTimeout> } | null = null;
+  private holdsForRingback(callId: string): boolean {
+    return nativePlatform() === "ios" && useNativeMedia() && this.ringOut?.callId === callId;
+  }
+  private holdRingConnect(callId: string) {
+    this.clearRingConnectHold();
+    const timer = setTimeout(() => this.releaseRingConnect(callId, "window"), CallEngine.RING_OUT_RINGBACK_MS + 2_000);
+    this.ringConnectHold = { callId, timer };
+    this.diag("ring-hold", { media: "held-until-answer" });
+  }
+  private clearRingConnectHold() {
+    if (this.ringConnectHold) clearTimeout(this.ringConnectHold.timer);
+    this.ringConnectHold = null;
+  }
+  private releaseRingConnect(callId: string, why: string) {
+    if (this.ringConnectHold?.callId !== callId) return;
+    this.clearRingConnectHold();
+    if (!this.busy || this.s.call?.id !== callId) return;
+    this.diag("ring-hold-release", { why });
+    void this.connect(true);
+  }
+
+  /** The other person just came into a posted unique link room (/r/abc-defg-hij): the join chime (round 6 A). New
+   *  native apps play it themselves (window.__olNativeJoinChime); a ring room (canonical pair id) never chimes. */
+  private onPeerArrived() {
+    const id = this.s.call?.id;
+    if (!id || !isCallSlug(id) || !this.busy) return;
+    if (typeof window !== "undefined" && (window as unknown as { __olNativeJoinChime?: unknown }).__olNativeJoinChime && useNativeMedia()) return;
+    playJoinChime();
+    this.diag("join-chime", {});
   }
 
   // ---------- outgoing ----------
@@ -725,6 +768,8 @@ export class CallEngine {
    *  | none (no ring was started: the peer is already here, or the ring could not be delivered -> plain room). */
   private postRingOut(callId: string, invitationId: string | null, state: string) {
     postNative({ type: "call:ringOut", callId, invitationId, state });
+    // round 6 B: the ring settled -> the held iPhone media starts now (after the app has stopped its ringback)
+    if (state !== "ringing") queueMicrotask(() => this.releaseRingConnect(callId, state));
     // Caller ringback (t6318u) while the banner rings; every outcome stops it. Android plays it natively from this same
     // message (window.__olNativeRingback -> startRing records only); iOS / web play the page tone.
     if (state === "ringing") {
@@ -1491,6 +1536,7 @@ export class CallEngine {
 
   private teardownMedia() {
     stopTones();
+    this.clearRingConnectHold();
     this.clearLinkRetry();
     this.linkRetryAttempt = 0;
     this.dropMedia();

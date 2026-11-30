@@ -15,7 +15,7 @@ test("signed-out call landing renders all three actions and preserves the room i
 });
 
 test("sign-in keeps the exact call URL and signed-in page entry invokes openFromLink instead of the landing", () => {
-  const page = readFileSync("src/app/call/[id]/page.tsx", "utf8");
+  const page = readFileSync("src/components/calls/CallLinkView.tsx", "utf8") /* round 6: /call/[id] and /r/[slug] share CallLinkView */;
   const gate = readFileSync("src/components/AuthGate.tsx", "utf8");
   assert.match(page, /params\.set\("signin", "1"\)/);
   assert.match(page, /router\.replace\(`\/call\/\$\{callId\}\?\$\{params\.toString\(\)\}`\)/);
