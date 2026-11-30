@@ -22,7 +22,9 @@ import { swapVideoTrack } from "./frameHold";
 import { KeyframeOnJoin } from "./keyframeOnJoin";
 
 /** "prejoin": the link join screen (Donny t6093u): preview + mic / camera toggles + Join. Nothing is joined yet. */
-export type CallUi = "prejoin" | "incoming" | "outgoing" | "connecting" | "active" | "ended";
+// (round 6, t6346u) the ring-first caller ui "outgoing" was deleted: nothing set it since 505911e; the caller rings
+// from the DM header banner (ringOut) and enters the room at the tap.
+export type CallUi = "prejoin" | "incoming" | "connecting" | "active" | "ended";
 export type Quality = "excellent" | "good" | "poor" | "lost" | "unknown";
 export type PeerLinkEntry = { ok: true; offline: false; url: string } | { ok: false; offline: boolean };
 
@@ -193,8 +195,6 @@ export class CallEngine {
   private videoEls = { local: [] as HTMLVideoElement[], remote: [] as HTMLVideoElement[] };
   private acceptedHere = false;
   private acceptT0 = 0;
-  /** outgoing native-media call: media join held until answer so the native ringback stays loud (iOS) */
-  private deferNativeConnect = false;
   private metricSent = false;
   private endTimer: ReturnType<typeof setTimeout> | null = null;
   private weakTimer: ReturnType<typeof setTimeout> | null = null;
@@ -259,7 +259,7 @@ export class CallEngine {
         if (r?.call && this.s.call?.id === call.id) this.onState({ call: r.call });
         if (!this.busy || this.s.call?.id !== call.id) return;
         if (this.s.ui !== "active" && this.s.ui !== "connecting") return;
-        if (this.deferNativeConnect || this.ringConnectHold || this.mediaConnected() || this.rejoining) return;
+        if (this.ringConnectHold || this.mediaConnected() || this.rejoining) return;
         if (!this.rtc && !this.native) void this.rejoin("socket-back");
       })
       .catch(() => {});
@@ -362,11 +362,9 @@ export class CallEngine {
         await this.connect(true);
       } else if (role === "callee" && g.call.phase !== "active" && g.call.phase !== "ended") {
         this.onIncoming({ call: g.call, media: g.media ?? null });
-      } else if (role === "caller" && (g.call.phase === "calling" || g.call.phase === "ringing")) {
-        this.media = g.media ?? null;
-        this.set({ call: g.call, role, ui: "outgoing" });
-        await this.connect(false);
       }
+      // (round 6, t6346u) the legacy ring-first caller resume (ui "outgoing" + its own ringback) was deleted: every
+      // caller is in the link room (above); the header ring's ringback is postRingOut's.
     } catch {
       /* offline: next reconnect retries */
     }
@@ -731,7 +729,7 @@ export class CallEngine {
    */
   hangupAllowed(at: number = Date.now()): boolean {
     const ui = this.s.ui;
-    if (ui === "active" || ui === "outgoing") return true;
+    if (ui === "active") return true;
     if (this.ringOut) return true; // the caller banner's End always cancels a ring that is still unanswered
     // t6332u: in the pre-seeded link room Leave always works (the server only releases this occupant; the room lives on).
     if (this.s.call?.link) return true;
@@ -882,11 +880,6 @@ export class CallEngine {
     // Link join screen (t6094u): the always-alive room's state changes (someone joins / leaves) never close the join
     // screen; only the person's own Join / Not now does.
     if (this.s.ui === "prejoin") return;
-    if (call.phase === "ringing" && role === "caller" && this.s.ui === "outgoing") {
-      this.set({ call });
-      if (ringing() !== "outgoing") this.ringback(call.video, ringUntil(call)); // already ringing since the tap
-      return;
-    }
     if (call.phase === "active") {
       if (role === "callee" && !this.acceptedHere && !call.link && !this.s.call.link) {
         // answered on another device (same account): stop EVERY local ring surface within one event —
@@ -898,20 +891,6 @@ export class CallEngine {
         this.teardownMedia();
         this.set({ ...initial(), elsewhere: nextElsewhere(this.s.elsewhere, call, this.meId, false), v: this.s.v + 1 });
         return;
-      }
-      if (role === "caller" && this.s.ui === "outgoing") {
-        this.ringStop("accept");
-        stopTones();
-        this.acceptT0 = performance.now();
-        mark("accepted");
-        this.set({ call, ui: this.mediaConnected() ? "active" : "connecting", connectedAt: Date.now() });
-        if (this.mediaConnected()) playConnected();
-        postNative({ type: "call:connected", callId: call.id, video: !!call.video });
-        this.diag("answered", { deferred: this.deferNativeConnect });
-        if (this.deferNativeConnect) {
-          this.deferNativeConnect = false;
-          void this.connect(false);
-        }
       }
       return;
     }

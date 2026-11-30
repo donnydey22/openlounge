@@ -390,7 +390,7 @@ function Controls({ s }: { s: CallSnapshot }) {
       <RoundBtn label={s.muted ? "Unmute" : "Mute"} active={s.muted} onClick={() => void callEngine.toggleMute()} testId="call-mute">
         {s.muted ? <MicOff className="h-6 w-6" /> : <Mic className="h-6 w-6" />}
       </RoundBtn>
-      <RoundBtn label={s.ui === "outgoing" ? "Cancel" : "End call"} danger disabled={!callEngine.hangupAllowed()} onClick={() => void callEngine.hangup("button")} testId="call-end">
+      <RoundBtn label="End call" danger disabled={!callEngine.hangupAllowed()} onClick={() => void callEngine.hangup("button")} testId="call-end">
         <PhoneOff className="h-6 w-6" />
       </RoundBtn>
     </div>
@@ -522,7 +522,7 @@ export function CallOverlay() {
   if (s.ui === "prejoin") return <LinkJoin s={s} />;
   // Donny t6333u: no minimized green in-call bar. The room screen stays until End call.
   const p = peerOf(s);
-  const ringing = s.ui === "outgoing" || s.ui === "incoming";
+  const ringing = s.ui === "incoming";
   const nativeFullscreen = s.nativeVideo && !s.minimized && (s.ui === "connecting" || s.ui === "active") && video;
 
   return (

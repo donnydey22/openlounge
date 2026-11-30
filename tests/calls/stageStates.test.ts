@@ -36,7 +36,7 @@ test("ACTIVE + peer present without a rendered frame: their tile, no words (t631
 
 // Must-pass G13 (Donny t6318u "no more connecting video ever"): no snapshot of any call UI state yields a Connecting text.
 test("G13: no Connecting text reachable from any call stage state", () => {
-  const uis: CallSnapshot["ui"][] = ["prejoin", "incoming", "outgoing", "connecting", "active", "ended"];
+  const uis: CallSnapshot["ui"][] = ["prejoin", "incoming", "connecting", "active", "ended"];
   const tf = [false, true];
   let n = 0;
   for (const ui of uis) for (const link of tf) for (const peerPresent of tf) for (const peerLeft of tf) for (const remoteFrame of tf)
@@ -63,15 +63,14 @@ import { inRoomUi, ringPulse, statusText } from "../../src/components/calls/stag
 test("no Connecting… screen on any entry path; every live state is the in-room UI", () => {
   const header = (p: Partial<CallSnapshot>) => base({ call: { ...base({}).call!, link: false }, ...p });
   for (const s of [
-    header({ ui: "outgoing", connectedAt: null }), header({ ui: "connecting", connectedAt: null }), header({ ui: "active", connectedAt: null }),
+    header({ ui: "connecting", connectedAt: null }), header({ ui: "active", connectedAt: null }),
     base({ ui: "connecting", connectedAt: null }), base({ ui: "connecting", connectedAt: null, peerPresent: true }), base({ ui: "active", connectedAt: null }),
   ]) {
     assert.notEqual(statusText(s), "Connecting…", `${s.ui} link=${s.call!.link}`);
     assert.ok(inRoomUi(s.ui), String(s.ui));
   }
-  assert.equal(statusText(header({ ui: "outgoing", connectedAt: null })), "Ringing Sam…");
   assert.equal(statusText(header({ ui: "connecting", connectedAt: null })), "Waiting for Sam…");
   assert.equal(statusText(base({ ui: "connecting", connectedAt: null })), "Waiting for Sam…");
-  assert.ok(!ringPulse("connecting") && !ringPulse("active") && ringPulse("outgoing"));
+  assert.ok(!ringPulse("connecting") && !ringPulse("active") && ringPulse("incoming"));
   assert.ok(!inRoomUi("ended") && !inRoomUi("incoming"));
 });

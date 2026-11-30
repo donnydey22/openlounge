@@ -638,7 +638,7 @@ export class CallService {
         const r=await this.eventGate("call:link",c.id);this.absorb(c,r);
         if(this.deadLink(c))return {ok:false as const,error:"Room changed",reason:"revoked" as const};
         if(r.status!==200){this.d.log?.("call link refused",{callId:c.id,status:r.status});return {ok:false as const,error:"Calls aren't available right now",reason:"calling_unavailable" as const};}
-        this.postRoom(c,"pending",creatorId,peerId,opts.post===true);
+        this.postRoom(c,"pending",creatorId,peerId); // canonical room: card updated in place (posts never reach here)
         return {ok:true as const,call:this.info(c),url:this.roomUrl(c.id)};
       });
       if(result.ok||result.reason!=="revoked")return result;

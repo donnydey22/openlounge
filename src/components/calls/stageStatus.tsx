@@ -6,14 +6,14 @@ function peerOf(s: CallSnapshot) {
   return s.role === "caller" ? c.callee : c.caller;
 }
 
-/** Meet-style room (Donny 12:54 MST Nov 29): the DM header video caller (outgoing), an accepted ring (connecting) and
+/** Meet-style room (Donny 12:54 MST Nov 29): the DM header caller (in the room at the tap), an accepted ring (connecting) and
  *  every link join are the in-room UI (self-view, room controls, minimize). Display only; the engine FSM is unchanged. */
 export function inRoomUi(ui: CallSnapshot["ui"]): boolean {
-  return ui === "outgoing" || ui === "connecting" || ui === "active";
+  return ui === "connecting" || ui === "active";
 }
 /** Only a ring pulses the avatar; an accepted call is the room, not a pulsing "Connecting…" card. */
 export function ringPulse(ui: CallSnapshot["ui"]): boolean {
-  return ui === "outgoing" || ui === "incoming";
+  return ui === "incoming";
 }
 
 export function statusText(s: CallSnapshot) {
@@ -21,7 +21,6 @@ export function statusText(s: CallSnapshot) {
   if (s.ui === "ended") return s.endedText ?? "Call ended";
   if (s.reconnecting && !s.connectedAt) return "Reconnecting…";
   if (s.ui === "incoming") return "Open Lounge video call";
-  if (s.ui === "outgoing") return `Ringing ${(peerOf(s).name || "").split(" ")[0]}…`;
   if (c.link && (s.ui === "connecting" || s.ui === "active")) {
     const first = (peerOf(s).name || "someone").split(" ")[0];
     if (!s.peerPresent) return s.peerLeft ? `${first} left` : `Waiting for ${first}…`;

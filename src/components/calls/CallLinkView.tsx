@@ -2,6 +2,7 @@
 
 // Deep link for a call: push notification tap ("Incoming call") or the native Accept button (/call/<id>?accept=1).
 // Hands the call to the global call engine, then shows the chat with that person underneath the call screen.
+import { callPagePath } from "@/lib/calls/slug";
 import { useEffect, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Loader2, PhoneOff } from "lucide-react";
@@ -38,7 +39,7 @@ export function CallLinkView({ id }: { id: string }) {
     const callId = String(id);
     const signIn = () => {
       const params = new URLSearchParams(q.toString()); params.set("signin", "1");
-      router.replace(`/call/${callId}?${params.toString()}`);
+      router.replace(`${callPagePath(callId)}?${params.toString()}`);
     };
     return <CallLinkLanding callId={callId} android={android} onSignIn={signIn} />;
   }

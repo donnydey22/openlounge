@@ -30,17 +30,15 @@ type RingState = { kind: RingKind | null; video: boolean; since: number; path: "
 const RING_MAX_MS = 60_000;
 /** how long a re-arm watches the ring element clock before treating it as stalled-but-"playing" */
 export const RING_PROBE_MS = 300;
-const PATTERNS: Record<RingKind, { period: number; render: (add: (freqs: number[], at: number, dur: number, vol: number, type?: OscillatorType) => void) => void }> = {
-  // incoming: a bright three-note phrase twice, then a pause (2.6 s cycle) — Telegram-like, clearly audible
-  incoming: {
-    period: 2.6,
-    render: (add) => {
-      const notes = [784, 988, 1175];
-      for (let rep = 0; rep < 2; rep++) notes.forEach((f, i) => add([f, f * 2], rep * 0.5 + i * 0.12, 0.16, 0.16, "triangle"));
-    },
+// Incoming ringtone (synthesized): a bright three-note phrase twice, then a pause (2.6 s cycle) — Telegram-like.
+// The caller ringback is NOT synthesized any more (round 6 B, t6346u: the 440+480 Hz pattern was deleted): it is the
+// marimba file RINGBACK_URL on every platform.
+const INCOMING: { period: number; render: (add: (freqs: number[], at: number, dur: number, vol: number, type?: OscillatorType) => void) => void } = {
+  period: 2.6,
+  render: (add) => {
+    const notes = [784, 988, 1175];
+    for (let rep = 0; rep < 2; rep++) notes.forEach((f, i) => add([f, f * 2], rep * 0.5 + i * 0.12, 0.16, 0.16, "triangle"));
   },
-  // outgoing: classic ringback 440 + 480 Hz, 1.5 s on / 3 s off (first burst starts immediately)
-  outgoing: { period: 4.5, render: (add) => add([440, 480], 0, 1.5, 0.11) },
 };
 
 /** Caller ringback = Open Lounge's marimba ringer (the same ol_ring_facetime_style the phones ring with), 40 s,
@@ -95,12 +93,12 @@ export const RING_PEAK = Math.pow(10, -3 / 20);
 export function ringGain(kind: RingKind): number {
   if (kind !== "incoming") return 1;
   let peak = 0;
-  PATTERNS[kind].render((freqs, _at, _dur, vol) => { peak = Math.max(peak, freqs.length * vol); });
+  INCOMING.render((freqs, _at, _dur, vol) => { peak = Math.max(peak, freqs.length * vol); });
   return peak > 0 ? RING_PEAK / peak : 1;
 }
-function renderWav(kind: RingKind): string {
+function renderIncomingWav(): string {
   const rate = WAV_RATE;
-  const p = PATTERNS[kind];
+  const p = INCOMING;
   const cycles = Math.ceil(RING_MAX_MS / 1000 / p.period);
   const n = Math.round(p.period * cycles * rate);
   const pcm = new Float32Array(n);
@@ -134,7 +132,7 @@ function renderWav(kind: RingKind): string {
   v.setUint16(34, 16, true);
   w(36, "data");
   v.setUint32(40, n * 2, true);
-  if (kind === "incoming") {
+  {
     let pk = 0;
     for (let i = 0; i < n; i++) pk = Math.max(pk, Math.abs(pcm[i]));
     if (pk > 0) for (let i = 0; i < n; i++) pcm[i] *= RING_PEAK / pk;
@@ -142,7 +140,7 @@ function renderWav(kind: RingKind): string {
   for (let i = 0; i < n; i++) v.setInt16(44 + i * 2, Math.max(-1, Math.min(1, pcm[i])) * 0x7fff, true);
   return URL.createObjectURL(new Blob([buf], { type: "audio/wav" }));
 }
-const wavCache: Partial<Record<RingKind, string>> = {};
+let incomingWav: string | null = null;
 
 function expose() {
   if (typeof window === "undefined") return;
@@ -254,7 +252,7 @@ export function startRing(kind: RingKind, opts: { video?: boolean; untilMs?: num
   let watchTimer: ReturnType<typeof setInterval> | null = null;
   let vibTimer: ReturnType<typeof setInterval> | null = null;
   let offState: (() => void) | null = null;
-  const p = PATTERNS[kind];
+  const p = INCOMING; // incoming cadence (outgoing = the marimba file)
   const startedAt = typeof performance !== "undefined" ? performance.now() : 0;
   const ringMs = Math.max(3000, Math.min(RING_MAX_MS, (opts.untilMs ?? Date.now() + RING_MAX_MS) - Date.now()));
 
@@ -356,7 +354,7 @@ export function startRing(kind: RingKind, opts: { video?: boolean; untilMs?: num
       return;
     }
     try {
-      const src = kind === "outgoing" ? new URL(RINGBACK_URL, window.location.href).href : (wavCache[kind] ??= renderWav(kind));
+      const src = kind === "outgoing" ? new URL(RINGBACK_URL, window.location.href).href : (incomingWav ??= renderIncomingWav());
       if (e.src !== src) e.src = src;
       e.loop = false; // the WAV already spans the whole ring: no seam gaps
       e.volume = 1;

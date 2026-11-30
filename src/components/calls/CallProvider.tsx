@@ -92,7 +92,7 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
       // dropped answered calls ~10 s after the callee unlocked. Real hangups come from the native end action.
       if ((window as unknown as { __olNativeCalls?: unknown }).__olNativeCalls) return;
       const st = callEngine?.snapshot();
-      if (st?.call?.id && (st.ui === "outgoing" || st.ui === "active" || st.ui === "connecting")) socket?.emit("call:hangup", { callId: st.call.id });
+      if (st?.call?.id && (st.ui === "active" || st.ui === "connecting")) socket?.emit("call:hangup", { callId: st.call.id });
     };
     window.addEventListener("pagehide", onHide);
     return () => window.removeEventListener("pagehide", onHide);

@@ -11,7 +11,7 @@ async function rung(t: any, afterMs: number) {
   t.mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"], now: 1_000_000 });
   const e = new CallEngine() as any;
   e.meId = "a"; e.netLog = () => {}; e.diag = () => {}; e.req = async () => ({ ok: true });
-  e.set({ call: { ...CALL }, role: "caller", ui: "outgoing" });
+  e.set({ call: { ...CALL }, role: "caller", ui: "connecting" });
   e.ringbackUntil = 0; e.ringback(true, ringUntil(CALL as never));
   t.mock.timers.tick(afterMs);
   await e.hangup("failure");
@@ -32,7 +32,7 @@ test("the next attempt starts a fresh window: a quick cancel after an earlier no
   const e = await rung(t, 40_000);
   try {
     assert.equal(e.s.endedText, "No answer");
-    e.set({ call: { ...CALL, id: "L2" }, role: "caller", ui: "outgoing" });
+    e.set({ call: { ...CALL, id: "L2" }, role: "caller", ui: "connecting" });
     e.ringback(true, ringUntil(CALL as never));
     t.mock.timers.tick(1_000);
     await e.hangup("failure");

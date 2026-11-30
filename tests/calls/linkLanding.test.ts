@@ -18,7 +18,10 @@ test("sign-in keeps the exact call URL and signed-in page entry invokes openFrom
   const page = readFileSync("src/components/calls/CallLinkView.tsx", "utf8") /* round 6: /call/[id] and /r/[slug] share CallLinkView */;
   const gate = readFileSync("src/components/AuthGate.tsx", "utf8");
   assert.match(page, /params\.set\("signin", "1"\)/);
-  assert.match(page, /router\.replace\(`\/call\/\$\{callId\}\?\$\{params\.toString\(\)\}`\)/);
+  // round 6 (t6346u): the sign-in step stays on the room's one page path (/r/<code> for posts, /call/<id> otherwise)
+  assert.match(page, /router\.replace\(`\$\{callPagePath\(callId\)\}\?\$\{params\.toString\(\)\}`\)/);
+  // and AuthGate must mount AuthFlow there: a call room is never a public page while ?signin=1 (no landing loop)
+  assert.match(gate, /if \(!callRoom && \/\^\\\/\(u\\\/\|r\\\//);
   assert.match(page, /if \(status === "signedOut"\)[\s\S]*<CallLinkLanding/);
   assert.match(page, /if \(done\.current \|\| !connected \|\| !me \|\| !id\) return/);
   assert.match(page, /callEngine\.openFromLink\(String\(id\), q\.get\("accept"\) === "1"\)/);

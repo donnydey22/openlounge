@@ -1,5 +1,6 @@
+import { callPagePath } from "@/lib/calls/slug";
 export function callAppHref(callId: string, android: boolean) {
-  const httpsUrl = `https://openlounge.app/call/${callId}`;
+  const httpsUrl = `https://openlounge.app${callPagePath(callId)}`;
   return android
     ? `intent://call/${callId}#Intent;scheme=openlounge;package=com.donnydey.openlounge;S.browser_fallback_url=${encodeURIComponent(httpsUrl)};end`
     : `openlounge://call/${callId}`;

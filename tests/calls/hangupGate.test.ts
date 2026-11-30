@@ -38,8 +38,9 @@ test("Active: End hangs up and the source is logged", async () => {
   assert.equal(emitted[0].ev, "hangup"); assert.equal(emitted[0].source, "button");
 });
 
-test("Outgoing ring: Cancel still works", async () => {
-  const { e, reqs } = engine("outgoing");
+test("Caller banner ring (ringOut): Cancel still works", async () => {
+  const { e, reqs } = engine("connecting");
+  e.ringOut = { callId: "c1", invitationId: null };
   await e.hangup("button");
   assert.deepEqual(reqs, ["call:hangup"]);
 });

@@ -207,9 +207,9 @@ export class Notifier {
       { dedupeKey: `call-invite:${call.id}`, dedupeMs: 24 * 3600_000, live: { actorId: by.id }, uncapped: true });
   }
 
-  /** A pair member entered a posted unique room while the other is backgrounded: ordinary push, never a ring. */
+  /** A pair member entered a posted unique room while the other is backgrounded (the service decides that, once):
+   *  ordinary push, never a ring. */
   async callJoined(userId: string, call: { id: string }, by: { id: string; name: string }, at: number, url: string) {
-    if (this.d.isForeground(userId)) return "skip:foreground" as Outcome; // the in-app call:joined notice covers it
     return this.deliver(userId, "dm", {
       type: "call_joined",
       title: "Open Lounge",
