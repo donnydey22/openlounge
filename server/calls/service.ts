@@ -237,15 +237,29 @@ export class CallService {
   }
   private presenceTimer: NodeJS.Timeout;
   private lastPing = 0;
+  /** userId → when this presence watch started pinging them (silence counts only after a full window of our pings,
+   *  so a socket whose last pong is from the slow 10 s heartbeat is never called "disconnected" right at join). */
+  private presenceSince = new Map<string, number>();
   private presenceTick() {
     const now = this.now();
     const ping = now - this.lastPing >= 2_000;
     if (ping) this.lastPing = now;
+    const watched = new Set<string>();
     for (const c of this.calls.values()) {
       if (c.phase === "ended" || !c.link || c.link.joined.size === 0) continue;
-      if (ping) for (const u of c.link.joined) { try { this.d.pingUser?.(u); } catch { /* best effort */ } }
+      for (const u of c.link.joined) {
+        watched.add(u);
+        if (!this.presenceSince.has(u)) this.presenceSince.set(u, now);
+        if (ping) { try { this.d.pingUser?.(u); } catch { /* best effort */ } }
+      }
       this.linkPresence(c, now);
     }
+    for (const u of [...this.presenceSince.keys()]) if (!watched.has(u)) this.presenceSince.delete(u);
+  }
+  private silentFor(u: string, now: number) {
+    const since = this.presenceSince.get(u);
+    if (since === undefined || now - since <= CALL_SILENT_MS) return false;
+    return (this.d.silentMs?.(u) ?? 0) > CALL_SILENT_MS;
   }
 
   private now() {
@@ -1176,7 +1190,7 @@ export class CallService {
   private linkPresence(c: CallRec, now: number) {
     if (!c.link) return;
     for (const u of [...c.link.joined]) {
-      const silent=(this.d.silentMs?.(u)??0)>CALL_SILENT_MS; // t6350u: network loss without a socket close
+      const silent=this.silentFor(u,now); // t6350u: network loss without a socket close
       const attached=(c.conns.get(u)?.size??0)>0&&this.d.isConnected(u)&&!silent;
       if(attached){
         // A silent quick reconnect needs no synthetic recovery event; only answer an offline notice actually sent.

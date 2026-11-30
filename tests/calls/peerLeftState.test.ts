@@ -77,6 +77,10 @@ test("R6-PL3 network loss (socket open but no pongs past CALL_SILENT_MS) -> offl
     assert.equal(peerTo(h, mark, "a").length, 0, "fresh pongs: nothing");
     silent = CALL_SILENT_MS + 1;
     svc(h).presenceTick();
+    assert.equal(peerTo(h, mark, "a").length, 0, "a stale pong from before our first ping window never counts (no flicker at join)");
+    assert.ok(pinged.includes("b"), "live-room occupants are pinged");
+    h.clock.now += CALL_SILENT_MS + 1;
+    svc(h).presenceTick();
     assert.ok(peerTo(h, mark, "a").some((e) => e.data.online === false), "A told B dropped");
     assert.ok(CALL_SILENT_MS <= 5000, "a few seconds, not the 10-20 s heartbeat reap");
     silent = 0;
