@@ -25,7 +25,9 @@ export function statusText(s: CallSnapshot) {
   if (c.link && (s.ui === "connecting" || s.ui === "active")) {
     const first = (peerOf(s).name || "someone").split(" ")[0];
     if (!s.peerPresent) return s.peerLeft ? `${first} left` : `Waiting for ${first}…`;
-    if (!s.remoteFrame) return "Connecting video…";
+    // Donny t6318u "no more connecting video ever": present before their first frame = their photo tile and no words;
+    // the timer starts with the video. Camera off: no frame is coming, so the timer shows over the tile.
+    if (!s.remoteFrame) return s.remoteCam || !s.connectedAt ? "" : fmt(Math.max(0, Math.round((Date.now() - s.connectedAt) / 1000)));
   }
   // Meet-style room (Donny 12:54 MST Nov 29): an accepted ring is already the in-room UI, never a "Connecting…" screen.
   const waiting = `Waiting for ${(peerOf(s).name || "someone").split(" ")[0]}…`;

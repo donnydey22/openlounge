@@ -108,3 +108,30 @@ test("caller cancel from the banner is the ordinary hangup: the server ends the 
   assert.deepEqual(msgs("call:ringOut").map((m) => m.state), ["ringing"]);
   e.teardownMedia();
 });
+
+// Donny t6318u: the caller hears a ringback while the banner rings; accept / decline / no answer / cancel stop it.
+import { ringing as toneRinging, stopTones } from "../../src/lib/calls/tones";
+test("caller ringback rings with the banner and stops on accept / decline / no answer / cancel", async (t) => {
+  t.after(() => stopTones());
+  const ends: [string, (e: any) => unknown][] = [
+    ["accepted", (e) => e.onState({ call: { ...ringing, invitationOutcome: "completed" } })],
+    ["accepted (peer joined)", (e) => e.onPeer({ callId: "L1", userId: "b", online: true })],
+    ["declined", (e) => e.onState({ call: { ...ringing, invitationOutcome: "declined" } })],
+    ["missed", (e) => e.onState({ call: { ...ringing, invitationOutcome: "missed" } })],
+    ["cancel", (e) => e.hangup("native")],
+  ];
+  for (const [name, end] of ends) {
+    const { e } = harness(t, () => ({ ok: true, call: ringing, media }));
+    await e.joinCreatedLink(room(), true);
+    assert.equal(toneRinging(), "outgoing", `${name}: ringback while ringing`);
+    await end(e);
+    assert.notEqual(toneRinging(), "outgoing", `${name}: ringback stopped`);
+    e.teardownMedia();
+    stopTones();
+  }
+  // ➕ / shared link: no ring, no ringback
+  const { e } = harness(t, () => ({ ok: true, call: room(), media }));
+  await e.joinCreatedLink(room(), false);
+  assert.equal(toneRinging(), null);
+  e.teardownMedia();
+});

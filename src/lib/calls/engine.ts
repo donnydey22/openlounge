@@ -592,7 +592,7 @@ export class CallEngine {
       .finally(() => { if (this.linkJoining === c.id) this.linkJoining = null; });
     const media = r.ok && "media" in r ? (r.media ?? null) : null;
     if (!r.ok || !media) {
-      if (this.ringOut?.callId === c.id) this.ringOut = null;
+      if (this.ringOut?.callId === c.id) { this.ringOut = null; if (ringing() === "outgoing") stopTones(); }
       this.set({ ...initial(), error: (!r.ok && r.error) || "Couldn't join the call", v: this.s.v + 1 });
       return false;
     }
@@ -810,6 +810,7 @@ export class CallEngine {
       return;
     }
     this.diag("hangup", { source, connectedMs: this.s.connectedAt ? Date.now() - this.s.connectedAt : -1 });
+    if (this.ringOut && ringing() === "outgoing") stopTones(); // caller cancel ends the banner ringback
     this.ringOut = null; // caller cancel: the server ends the invitation (cancelled); the app closes its own banner
     buzz("light");
     if (call.id) void this.req("call:hangup", { callId: call.id }).catch(() => {});
@@ -826,7 +827,14 @@ export class CallEngine {
    *  | none (no ring was started: the peer is already here, or the ring could not be delivered -> plain room). */
   private postRingOut(callId: string, invitationId: string | null, state: string) {
     postNative({ type: "call:ringOut", callId, invitationId, state });
+    // Caller ringback (t6318u) while the banner rings; every outcome stops it. Android plays it natively from this same
+    // message (window.__olNativeRingback -> startRing records only); iOS / web play the page tone.
+    if (state === "ringing") {
+      if (ringing() !== "outgoing" && this.s.call?.id === callId && this.busy) this.ringback(true, Date.now() + CallEngine.RING_OUT_RINGBACK_MS);
+    } else if (ringing() === "outgoing") stopTones();
   }
+  /** Server ring timeout (30 s) + slack: the outcome frame (missed) normally stops it first. */
+  static RING_OUT_RINGBACK_MS = 32_000;
 
   /** call:join answered: confirm the ring this tap started, or tell the app there is none. */
   private settleRingOut(callId: string, call: CallInfo | null, ringFailed: boolean) {

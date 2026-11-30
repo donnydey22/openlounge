@@ -26,8 +26,29 @@ test("ACTIVE + peer absent renders Waiting for Sam…, independent of room phase
 test("ACTIVE + explicit peer left renders Sam left", () => {
   assert.match(render(base({ peerLeft: true })), /Sam left/);
 });
-test("ACTIVE + peer present without a rendered frame renders Connecting video…", () => {
-  assert.match(render(base({ peerPresent: true })), /Connecting video…/);
+test("ACTIVE + peer present without a rendered frame: their tile, no words (t6318u: never Connecting video…)", () => {
+  const html = render(base({ peerPresent: true }));
+  assert.doesNotMatch(html, /onnecting|Waiting for|\d:\d\d/);
+  assert.equal(statusText(base({ peerPresent: true })), "");
+  // camera off: no frame is coming; the timer shows over their tile
+  assert.match(statusText(base({ peerPresent: true, remoteCam: false })), /^0:0[45]$/);
+});
+
+// Must-pass G13 (Donny t6318u "no more connecting video ever"): no snapshot of any call UI state yields a Connecting text.
+test("G13: no Connecting text reachable from any call stage state", () => {
+  const uis: CallSnapshot["ui"][] = ["prejoin", "incoming", "outgoing", "connecting", "active", "ended"];
+  const tf = [false, true];
+  let n = 0;
+  for (const ui of uis) for (const link of tf) for (const peerPresent of tf) for (const peerLeft of tf) for (const remoteFrame of tf)
+    for (const remoteCam of tf) for (const connected of tf) for (const role of ["caller", "callee"] as const) {
+      const s = base({ ui, role, peerPresent, peerLeft, remoteFrame, remoteCam, connectedAt: connected ? Date.now() - 5000 : null,
+        call: { ...base({}).call!, link } });
+      const t = statusText(s);
+      assert.doesNotMatch(t, /(^|[^e])[Cc]onnecting/, `${ui} link=${link} present=${peerPresent} frame=${remoteFrame}: ${t}`);
+      assert.doesNotMatch(render(s), /(^|[^e])[Cc]onnecting/);
+      n++;
+    }
+  assert.ok(n > 500);
 });
 test("the first remote frame returns the stage to the call timer", () => {
   const html = render(base({ peerPresent: true, remoteFrame: true }));
