@@ -176,6 +176,10 @@ function buzz(kind: "light" | "medium" | "success" | "warning") {
 export class CallEngine {
   /** a call link whose call:join is in flight: a concurrent resume's "no call" is stale for it */
   private linkJoining: string | null = null;
+  /** Caller side of a DM header video ring (Donny t6315u-t6317u, Nov 29): the app shows a FaceTime-style outgoing
+   *  banner over the chat while this leg waits silently in the pre-seeded room. invitationId is the ring this tap
+   *  started (null until the server confirms it). Display/end policy only: the server FSM is unchanged. */
+  private ringOut: { callId: string; invitationId: string | null } | null = null;
   /** a tapped /call/<id> link is being opened (join screen next): the load-time resume must not join it behind it */
   private linkOpening: string | null = null;
   private s: CallSnapshot = initial();
@@ -575,23 +579,26 @@ export class CallEngine {
     this.keyframes?.stop();
     const role = c.callerId === this.meId ? "caller" : "callee";
     this.set({ ...initial(), call: c, role, ui: "connecting", muted: !!opts.muted, camOn: opts.camOn ?? true, v: this.s.v + 1 });
+    this.ringOut = opts.ring ? { callId: c.id, invitationId: null } : null;
     this.acceptedHere = true; // joined on this device: room state from the server is never "answered elsewhere"
     // t6111u: camera opens at the tap, in parallel with call:join (as a ring's start() does), so the leg starts with it
     if (!useNativeMedia() && (opts.camOn ?? true)) void this.ensureCamPreview();
     // App surfaces (t6093u): a link join opens the same native live-room screen as an answered call (metadata only;
     // the server's lifecycle frames still drive it). Older apps ignore the extra fields.
     const peer = role === "caller" ? c.callee : c.caller;
-    postNative({ type: "call:answering", callId: c.id, invitationId: c.invitationId ?? null, sessionSeq: c.sessionSeq ?? 0, name: peer?.name ?? "", photo: peer?.photoUrl ?? "", video: opts.camOn ?? true, link: true });
+    postNative({ type: "call:answering", callId: c.id, invitationId: c.invitationId ?? null, sessionSeq: c.sessionSeq ?? 0, name: peer?.name ?? "", photo: peer?.photoUrl ?? "", video: opts.camOn ?? true, link: true, ...(opts.ring ? { ring: true } : {}) });
     this.linkJoining = c.id;
     const r = await this.req<{ ok: boolean; call?: CallInfo; media?: CallMedia | null; error?: string; reason?: string; ringFailed?: boolean }>("call:join", { callId: c.id, platform: nativePlatform() ?? "web", ring: opts.ring === true }).catch(() => ({ ok: false, error: "No connection" }) as const)
       .finally(() => { if (this.linkJoining === c.id) this.linkJoining = null; });
     const media = r.ok && "media" in r ? (r.media ?? null) : null;
     if (!r.ok || !media) {
+      if (this.ringOut?.callId === c.id) this.ringOut = null;
       this.set({ ...initial(), error: (!r.ok && r.error) || "Couldn't join the call", v: this.s.v + 1 });
       return false;
     }
     this.media = media;
     if (r.call) this.set({ call: r.call });
+    if (opts.ring) this.settleRingOut(c.id, r.call ?? null, !!r.ringFailed);
     void this.connect(true);
     return true;
   }
@@ -786,6 +793,7 @@ export class CallEngine {
   hangupAllowed(at: number = Date.now()): boolean {
     const ui = this.s.ui;
     if (ui === "active" || ui === "outgoing") return true;
+    if (this.ringOut) return true; // the caller banner's End always cancels a ring that is still unanswered
     if (ui === "connecting") return this.connectingSince !== null && at - this.connectingSince >= CONNECTING_ESCAPE_MS;
     return false;
   }
@@ -802,6 +810,7 @@ export class CallEngine {
       return;
     }
     this.diag("hangup", { source, connectedMs: this.s.connectedAt ? Date.now() - this.s.connectedAt : -1 });
+    this.ringOut = null; // caller cancel: the server ends the invitation (cancelled); the app closes its own banner
     buzz("light");
     if (call.id) void this.req("call:hangup", { callId: call.id }).catch(() => {});
     this.olSig?.hangup(); // the call server drops this leg now (link) / ends the rung call, not after the socket grace
@@ -810,6 +819,60 @@ export class CallEngine {
     postNative({ type: "call:ended", callId: call.id, invitationId: call.invitationId ?? null, sessionSeq: call.sessionSeq ?? 0 });
     this.teardownMedia();
     this.endWith(call, this.s.ui === "active" ? `Call ended · ${fmt(dur)}` : this.preConnectEndText(), false);
+  }
+
+  // ---------- caller banner (DM header video ring) ----------
+  /** Native caller banner: one message type, metadata only. state = ringing | accepted | declined | missed | cancelled
+   *  | none (no ring was started: the peer is already here, or the ring could not be delivered -> plain room). */
+  private postRingOut(callId: string, invitationId: string | null, state: string) {
+    postNative({ type: "call:ringOut", callId, invitationId, state });
+  }
+
+  /** call:join answered: confirm the ring this tap started, or tell the app there is none. */
+  private settleRingOut(callId: string, call: CallInfo | null, ringFailed: boolean) {
+    const ro = this.ringOut;
+    if (!ro || ro.callId !== callId) return;
+    if (ro.invitationId) return; // a call:state frame already confirmed it
+    const mine = !!call && call.id === callId && !!call.invitationId && call.inviterId === this.meId && !call.invitationOutcome;
+    if (!ringFailed && mine) {
+      ro.invitationId = call!.invitationId!;
+      this.postRingOut(callId, ro.invitationId, "ringing");
+      return;
+    }
+    this.ringOut = null;
+    this.postRingOut(callId, null, "none");
+  }
+
+  /** Every call:state: follow the outcome of the ring this tap started. Decline / no answer before the other person is
+   *  in the room ends this caller's call (Donny: "until she accepts the call or the ringer time out ends the call"). */
+  private trackRingOut(call: CallInfo) {
+    const ro = this.ringOut;
+    if (!ro || ro.callId !== call.id || !call.link || !call.invitationId || call.inviterId !== this.meId) return;
+    if (!ro.invitationId) {
+      if (call.invitationOutcome) return; // an earlier generation's settled ring, not this tap's
+      ro.invitationId = call.invitationId;
+      this.postRingOut(call.id, ro.invitationId, "ringing");
+      return;
+    }
+    if (call.invitationId !== ro.invitationId) return;
+    const outcome = call.invitationOutcome;
+    if (!outcome) return;
+    this.ringOut = null;
+    this.postRingOut(call.id, call.invitationId, outcome === "completed" ? "accepted" : outcome);
+    if ((outcome === "declined" || outcome === "missed") && this.s.call?.id === call.id && this.busy && !this.s.peerPresent)
+      this.endRingOut(call, outcome);
+  }
+
+  private endRingOut(call: CallInfo, outcome: "declined" | "missed") {
+    const cur = this.s.call ?? call;
+    this.diag("ring-out-end", { outcome });
+    void this.req("call:hangup", { callId: cur.id }).catch(() => {});
+    this.olSig?.hangup();
+    postNative({ type: "call:ended", callId: cur.id, invitationId: call.invitationId ?? null, sessionSeq: cur.sessionSeq ?? 0, reason: outcome });
+    this.teardownMedia();
+    playBusy();
+    const name = (cur.callee?.id === this.meId ? cur.caller?.name : cur.callee?.name)?.split(" ")[0] || "They";
+    this.endWith(cur, outcome === "missed" ? "No answer" : `${name} declined`, true);
   }
 
   /** When the current attempt's outgoing ring window (ringUntil) runs out; 0 = no ringback this attempt. */
@@ -851,6 +914,7 @@ export class CallEngine {
     // BaoTime binding: the backend relays the olcall server's own snapshot (relay-only call:state). Forward it verbatim
     // to the native call screen, which renders only from these frames. The page never edits or invents one.
     if (d?.state && call && d.state.callId === call.id) postNative({ type: "call:lifecycle", callId: call.id, invitationId: call.invitationId ?? null, sessionSeq: call.sessionSeq ?? 0, lifecycle: d.state });
+    if (call) this.trackRingOut(call);
     if (call) {
       const local = this.s.call?.id === call.id && (this.acceptedHere || this.s.role === "caller");
       const e = nextElsewhere(this.s.elsewhere, call, this.meId, local);
