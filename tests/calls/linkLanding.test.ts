@@ -22,6 +22,6 @@ test("sign-in keeps the exact call URL and signed-in page entry invokes openFrom
   assert.match(page, /if \(status === "signedOut"\)[\s\S]*<CallLinkLanding/);
   assert.match(page, /if \(done\.current \|\| !connected \|\| !me \|\| !id\) return/);
   assert.match(page, /callEngine\.openFromLink\(String\(id\), q\.get\("accept"\) === "1"\)/);
-  assert.match(gate, /status === "signedOut"[\s\S]*query\.get\("signin"\) !== "1"[\s\S]*return <>\{children\}<\/>/);
+  assert.match(gate, /status === "signedOut"[\s\S]*signin !== "1"[\s\S]*return <>\{children\}<\/>/);
   assert.match(gate, /if \(status === "signedOut" \|\| \(status === "ready" && onboarding\)\) return <AuthFlow \/>/);
 });

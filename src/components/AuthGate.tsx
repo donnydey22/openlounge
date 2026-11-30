@@ -1,6 +1,6 @@
 "use client";
 
-import { usePathname, useSearchParams } from "next/navigation";
+import { usePathname } from "next/navigation";
 import { useApp } from "./AppProvider";
 import { AuthFlow } from "./auth/AuthFlow";
 
@@ -10,11 +10,13 @@ export const PUBLIC_AUTH_PAGES = ["/forgot-password", "/reset-password", "/verif
 export function AuthGate({ children }: { children: React.ReactNode }) {
   const { status, onboarding } = useApp();
   const pathname = usePathname() ?? "";
-  const query = useSearchParams();
+  // window.location, not useSearchParams(): the gate wraps every page, and useSearchParams() there made `next build`
+  // bail out of prerendering "/" and "/admin/creator" (missing-suspense-with-csr-bailout), so the build failed.
+  const signin = typeof window !== "undefined" ? new URLSearchParams(window.location.search).get("signin") : null;
   if (PUBLIC_AUTH_PAGES.includes(pathname.replace(/\/+$/, ""))) return <>{children}</>;
   // A durable call URL is public only as a landing page. ?signin=1 mounts the normal AuthFlow at that same URL,
   // so the existing return path restores this exact room immediately after authentication.
-  if (status === "signedOut" && /^\/call\/[A-Za-z0-9_-]{1,64}\/?$/.test(pathname) && query.get("signin") !== "1") return <>{children}</>;
+  if (status === "signedOut" && /^\/call\/[A-Za-z0-9_-]{1,64}\/?$/.test(pathname) && signin !== "1") return <>{children}</>;
   // public pages: shared profile links (/@handle → /u/handle), creator brand links (/r/<slug>), privacy notes and Terms of Use
   if (/^\/(u\/|r\/|@|%40|privacy|terms|download)/.test(pathname)) return <>{children}</>;
   // AuthFlow stays mounted from "signedOut" straight into post-signup onboarding steps
