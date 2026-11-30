@@ -99,7 +99,7 @@ test("inside the accept-to-media grace an answering invitee is still treated as 
   } finally { h.service.dispose(); }
 });
 
-test("a middle-row join also clears a stale Accept and pings the absent member instead of counting it present", async () => {
+test("a card-tap join also clears a stale Accept and never pings the absent member (t6333u)", async () => {
   const h = await harness();
   try {
     const { id } = await acceptedThenCallerHangup(h);
@@ -107,7 +107,8 @@ test("a middle-row join also clears a stale Accept and pings the absent member i
     const pings = h.emitted.filter((e) => e.event === "call:joined").length;
     assert.ok((await h.service.joinLink(id, "a", "a3", "web", true, false)).ok);
     assert.ok(!h.record(id).link.joined.has("b"));
-    assert.equal(h.emitted.filter((e) => e.event === "call:joined" && e.userId === "b").length, pings + 1);
+    assert.equal(h.emitted.filter((e) => e.event === "call:joined").length, pings);
+    assert.equal(pings, 0);
     assert.equal(h.emitted.filter((e) => e.event === "call:incoming" && e.data.call.invitationId !== undefined).length, 1, "only the original ring");
   } finally { h.service.dispose(); }
 });

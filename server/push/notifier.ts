@@ -190,19 +190,6 @@ export class Notifier {
     }, { ...(opts.skipIos ? { skipPlatforms: ["ios" as Platform] } : {}), ...(call.video ? { uncapped: true } : {}) });
   }
 
-  /** A pair member entered through a durable link. This is an ordinary alert, never a ring or a VoIP push. */
-  async callJoined(userId: string, call: { id: string }, by: { id: string; name: string }, at: number) {
-    return this.deliver(userId, "dm", {
-      type: "call_joined",
-      title: "Open Lounge",
-      body: `${by.name} joined your Open Lounge call — tap to join`,
-      channel: "social",
-      tag: `call-joined:${call.id}:${by.id}`,
-      url: `/call/${call.id}`,
-      data: { callId: call.id, by: by.id, at: String(at) },
-    });
-  }
-
   /** stop the native ring UI (caller hung up / answered elsewhere / timeout) */
   async callCancel(calleeId: string, callId: string, reason: string, invitationId?: string) {
     const tokens = await this.d.repo.tokensFor(calleeId);

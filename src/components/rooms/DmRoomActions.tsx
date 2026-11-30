@@ -151,8 +151,8 @@ export function DmRoomActions({
             >
               {busy === "call" ? <Loader2 className="h-5 w-5 animate-spin" /> : <AudioLines className="h-5 w-5" />}
               <span className="min-w-0 flex-1">
-                <span className="block">Start an Open Lounge call</span>
-                <span className="block text-xs font-normal opacity-80">Live audio + video room {firstName(peerName)} can tap to join</span>
+                <span className="block">Post an Open Lounge call link</span>
+                <span className="block text-xs font-normal opacity-80">Puts a link in this chat. Either of you can tap it to join the live audio + video room</span>
               </span>
             </button>
           )}

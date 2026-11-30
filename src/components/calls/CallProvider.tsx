@@ -1,7 +1,7 @@
 "use client";
 
 // Mounts the call engine for the whole app: binds it to the socket + signed-in user, resumes a live call after a
-// reconnect / reload, and renders the call screen (or the minimized green bar) above every page.
+// reconnect / reload, and renders the call screen above every page.
 import { useEffect, useRef } from "react";
 import dynamic from "next/dynamic";
 import { useApp } from "@/components/AppProvider";
@@ -13,6 +13,7 @@ import { NATIVE_LOCK_EVENT, NATIVE_VISIBILITY_EVENT } from "@/lib/realtime";
 import { native } from "@/lib/native";
 import { checkMediaPermissionsSilently } from "@/lib/calls/permissions";
 import { useCall } from "./useCall";
+import { installStaleReload } from "@/lib/staleReload";
 import css from "./calls.module.css";
 
 // the call UI (and livekit-client inside the engine's dynamic import) only loads when a call exists
@@ -53,6 +54,15 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     callEngine?.bind(socket, meId);
   }, [socket, meId]);
+
+  // Stale page guard: reload onto a new web deploy when the app resumes or the socket reconnects, never in a call.
+  const stale = useRef<ReturnType<typeof installStaleReload> | null>(null);
+  useEffect(() => {
+    const g = installStaleReload(() => { const c = callEngine?.snapshot(); return !!c?.ui && c.ui !== "ended"; });
+    stale.current = g;
+    return () => { g.dispose(); stale.current = null; };
+  }, []);
+  useEffect(() => { if (connected) stale.current?.check(); }, [connected]);
 
   // unlock the shared AudioContext on the first tap anywhere (and after iOS interruptions) so an incoming call's
   // ringtone can play even though it arrives over the WebSocket, outside any gesture

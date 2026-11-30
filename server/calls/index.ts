@@ -91,7 +91,7 @@ export function wireCalls(io: WsHub, isForeground: (userId: string) => boolean) 
     },
     policy: (a, b) => store.callPolicy(a, b),
     inRoom: (id) => store.currentRoomOf(id) !== null,
-    appendCallMessage: (meta, calleeId) => void store.appendCallMessage(meta, calleeId),
+    appendCallMessage: (meta, calleeId, opts) => void store.appendCallMessage(meta, calleeId, opts),
     // RingRTC session model: the ONLY calling media path is P2P WebRTC (BSD M152 / browser) with E2E-sealed rc:msg
     // signaling (rcRelay) + OL ICE/TURN creds (rtcIceConfig). No mediasoup, no LiveKit, no in-call provider migration.
     selectMedia: () => olcallBackend,
@@ -116,7 +116,6 @@ export function wireCalls(io: WsHub, isForeground: (userId: string) => boolean) 
         // CallKit already rang on iOS: a second iOS alert push is a duplicate ring (Oct 31, b22f5441) — Android/web only
         bg(push()?.callIncoming(calleeId, call, { skipIos: voipRang.has(`${call.id}:${call.invitationId??"legacy"}`), declineToken: declineTokens().mint(call.id, calleeId, call.expiresAt, call.invitationId??undefined) })),
       cancel: (calleeId, callId, reason, invitationId) => { voipRang.delete(`${callId}:${invitationId??"legacy"}`); return bg(push()?.callCancel(calleeId, callId, reason, invitationId)); },
-      joined: (userId, call, by, at) => bg(push()?.callJoined(userId, call, by, at)),
     },
     log: (msg, extra) => { log.info(`[calls] ${msg}`, extra); try { recordServerEvent(msg, extra); } catch { /* call log only */ } },
     olcallEvent: (event, callId, meta) => olcallEvents(event, callId, meta),
@@ -207,9 +206,10 @@ export function attachCallHandlers(socket: Conn, authed: (ack: AckFn | undefined
     }),
   );
   // Call links (Donny, Nov 18 2026): create = no ring, no push, nobody joined; join = the tap is the consent, straight to Connecting.
-  socket.on("call:link", ({ peerId, join: _join }: { peerId: string; join?: boolean }, ack: AckFn = noop) =>
-    // createLink is resolve-only in both modes: joining is always the separate, explicit call:join consent boundary.
-    authed(ack, (uid) => void s().createLink(uid, peerId).then(ack, () => ack({ ok: false, error: "Couldn't create the call link" }))),
+  socket.on("call:link", ({ peerId, join: _join, post }: { peerId: string; join?: boolean; post?: boolean }, ack: AckFn = noop) =>
+    // createLink is resolve-only in every mode: joining is always the separate, explicit call:join consent boundary.
+    // post (middle ➕, Donny t6334u): also put a fresh joinable card at the end of the chat. Never a ring or push.
+    authed(ack, (uid) => void s().createLink(uid, peerId, true, { post: post === true }).then(ack, () => ack({ ok: false, error: "Couldn't create the call link" }))),
   );
   socket.on("call:join", ({ callId, platform, ring }: { callId: string; platform?: unknown; ring?: unknown }, ack: AckFn = noop) =>
     // ring is explicit header video-icon intent; its absence is always a non-ringing durable-link join.

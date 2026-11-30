@@ -41,10 +41,10 @@ test("only header entry rings; all entries keep one durable id across decline, t
   } finally { h.service.dispose(); }
 });
 
-test("middle row contract is unchanged and the top drop-in button is byte-identical to 7e47324", () => {
+test("middle row posts a link (t6334u) and the top drop-in button is byte-identical to 7e47324", () => {
   const source = readFileSync("src/components/rooms/DmRoomActions.tsx", "utf8");
-  assert.match(source, /data-testid="dm-call-start"[\s\S]{0,900}Start an Open Lounge call/);
-  assert.match(source, /Live audio \+ video room/);
+  assert.match(source, /data-testid="dm-call-start"[\s\S]{0,900}Post an Open Lounge call link/);
+  assert.match(source, /live audio \+ video room/);
   const sheet = source.indexOf('data-testid="dm-audio-sheet"');
   const start = source.indexOf("          <button\n", sheet);
   const end = source.indexOf("          </button>", start) + "          </button>".length;

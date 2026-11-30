@@ -90,7 +90,9 @@ export interface CallDeps {
   policy(callerId: string, calleeId: string): { ok: true } | { ok: false; reason: string; error: string };
   /** in a live audio room right now */
   inRoom(userId: string): boolean;
-  appendCallMessage(meta: CallMeta, calleeId: string): void;
+  /** fresh: the middle ➕ "post a link" action — a new joinable card at the end of the chat (unless the newest message
+   *  already is this room's card). Otherwise the room's newest card is updated in place. */
+  appendCallMessage(meta: CallMeta, calleeId: string, opts?: { fresh?: boolean }): void;
   /** Preferred backend for a NEW call. The selected instance is retained on the call record. */
   /** Chooses the media backend for a new call; receives both participants so a server-side test allowlist can opt them in. */
   selectMedia?(participants?: { callerId: string; calleeId: string; video?: boolean; iosNativeVideo?: boolean }): CallMediaBackend | null;
@@ -102,8 +104,6 @@ export interface CallDeps {
     /** second ring attempt (no VoIP push: a duplicate CallKit report is unsafe); optional */
     repush?(calleeId: string, call: CallInfo): void;
     cancel(calleeId: string, callId: string, reason: string, invitationId?: string): void;
-    /** Ordinary non-ringing alert for a durable-room join; never a VoIP/incoming-call push. */
-    joined?(userId: string, call: CallInfo, by: CallPeer, at: number): void;
   };
   now?(): number;
   /** number of live sockets for a user (ring-delivery diagnostics only) */
@@ -153,7 +153,7 @@ interface CallRec {
   endedAt: number | null;
   outcome: CallOutcome | null;
   /** Durable room state. joined is occupancy only; invitation is the temporary ringing generation. */
-  link?: { joined: Set<string>; hadPair: boolean; durationPosted: boolean; joinNotified: Set<string> };
+  link?: { joined: Set<string>; hadPair: boolean; durationPosted: boolean };
   /** Actual relay slot for each current occupant, including a signed-in non-pair link holder. */
   slots: Map<string, "caller" | "callee">;
   sessionSeq: number;
@@ -558,14 +558,14 @@ export class CallService {
 
   private roomUrl(id:string){return `${this.d.publicOrigin ?? "https://openlounge.app"}/call/${id}`;}
 
-  private postRoom(c:CallRec,outcome:CallOutcome="pending",inviterId?:string,inviteeId?:string){
+  private postRoom(c:CallRec,outcome:CallOutcome="pending",inviterId?:string,inviteeId?:string,fresh=false){
     const inv=c.invitation;const from=inviterId??inv?.inviterId??c.callerId;const to=inviteeId??inv?.inviteeId??(from===c.callerId?c.calleeId:c.callerId);
     // Completed room bubbles use session timestamps; an earlier missed invitation must not truncate a later session.
     const answered=outcome==="completed"?c.answeredAt:(inv?.answeredAt??c.answeredAt);
     const ended=outcome==="completed"?(c.endedAt??this.now()):(inv?.endedAt??this.now());
     this.d.appendCallMessage({id:c.id,callerId:from,video:c.everVideo,outcome,durationSec:answered&&outcome==="completed"?Math.max(0,Math.round((ended-answered)/1000)):0,
       url:this.roomUrl(c.id),...(inv?{invitationId:inv.id,invitationStartedAt:inv.createdAt,...(inv.endedAt?{invitationEndedAt:inv.endedAt}:{})}:{}),
-      ...(c.revokedAt?{roomRevoked:true,...(inv?.outcome&&inv.outcome!=="completed"?{ringTerminated:true}:{})}:{})},to);
+      ...(c.revokedAt?{roomRevoked:true,...(inv?.outcome&&inv.outcome!=="completed"?{ringTerminated:true}:{})}:{})},to,fresh?{fresh:true}:undefined);
   }
 
   private async resolvePair(creatorId:string,peerId:string):Promise<CallLinkRow>{
@@ -611,7 +611,7 @@ export class CallService {
   }
 
   /** Resolve + durably save + register + post one canonical bubble. Ringing happens only when someone enters. */
-  async createLink(creatorId: string, peerId: string, video=true): Promise<{ ok: true; call: CallInfo; url: string } | { ok: false; error: string; reason?: string }> {
+  async createLink(creatorId: string, peerId: string, video=true, opts: { post?: boolean } = {}): Promise<{ ok: true; call: CallInfo; url: string } | { ok: false; error: string; reason?: string }> {
     const pol = this.d.policy(creatorId, peerId);
     if (!pol.ok) return { ok: false, error: pol.error, reason: pol.reason };
     if (this.limited(creatorId)) return { ok: false, error: "Slow down a little. Try again in a few minutes.", reason: "rate" };
@@ -628,7 +628,7 @@ export class CallService {
         const r=await this.eventGate("call:link",c.id);this.absorb(c,r);
         if(this.deadLink(c))return {ok:false as const,error:"Room changed",reason:"revoked" as const};
         if(r.status!==200){this.d.log?.("call link refused",{callId:c.id,status:r.status});return {ok:false as const,error:"Calls aren't available right now",reason:"calling_unavailable" as const};}
-        this.postRoom(c,"pending",creatorId,peerId);
+        this.postRoom(c,"pending",creatorId,peerId,opts.post===true);
         return {ok:true as const,call:this.info(c),url:this.roomUrl(c.id)};
       });
       if(result.ok||result.reason!=="revoked")return result;
@@ -647,7 +647,7 @@ export class CallService {
       id: l.id, callerId: l.callerId, calleeId: l.calleeId, video: true, everVideo: true, phase: "calling",
       createdAt: l.createdAt, ackAt: null, answeredAt: null, endedAt: null, outcome: null, fsm: {}, fsmGeneration: {}, tokens: new Map(), backend,
       timer: null, pushed: false, orphanSince: null, goneSince: new Map(), conns: new Map(),
-      link: { joined: new Set(), hadPair:false, durationPosted:false, joinNotified:new Set() },slots:new Map(),sessionSeq:0,ownerId:l.ownerId,pairKey:l.pairKey,revokedAt:l.revokedAt??null,revokedBy:l.revokedBy??null,revokeReason:l.revokeReason??null,invitation:null,
+      link: { joined: new Set(), hadPair:false, durationPosted:false },slots:new Map(),sessionSeq:0,ownerId:l.ownerId,pairKey:l.pairKey,revokedAt:l.revokedAt??null,revokedBy:l.revokedBy??null,revokeReason:l.revokeReason??null,invitation:null,
     };
     this.calls.set(c.id, c);return c;
   }
@@ -778,19 +778,8 @@ export class CallService {
       link.hadPair=true;link.durationPosted=false;
     }
     this.postRoom(c,c.invitation?.outcome??(link.joined.size===2?"completed":"pending"));
-    // Meet-style entry notifies the absent pair member once per occupancy session. Header rings and their Accept
-    // path use call:incoming instead; reconnects while this occupant remains in joined[] never re-ping.
-    if(!ringPeer&&!answering&&!wasJoined&&(userId===c.callerId||userId===c.calleeId)){
-      const other=userId===c.callerId?c.calleeId:c.callerId;
-      const otherIn=link.joined.has(other);
-      // Absent member: socket ping + ordinary push when backgrounded. Waiter already in the room (Donny t6285u): the
-      // in-call tile (call:peer) covers the foreground; a backgrounded waiter gets the same ordinary push. Never a ring.
-      if(!link.joinNotified.has(userId)&&(!otherIn||!this.d.isForeground(other))){
-        link.joinNotified.add(userId);const at=this.now();const by=this.d.peer(userId)??{id:userId,name:"Open Lounge user",color:"#64748B",photoUrl:null};
-        if(!otherIn)this.d.emitUser(other,"call:joined",{callId:c.id,by:userId,name:by.name,at});
-        if(!this.d.isForeground(other))this.d.push?.joined?.(other,this.info(c),by,at);
-      }
-    }
+    // Donny t6333u-t6335u: entering the room never notifies the other person (no call:joined socket ping, no push).
+    // Only the DM header video icon rings (ringPeer below). A posted link card is the only invitation.
     for(const other of link.joined)if(other!==userId)this.d.emitUser(other,"call:peer",{callId:c.id,userId,online:true});
     c.tokens.delete(userId); // no cached credential on a full join/rejoin
     const media=await this.media(c,userId);
@@ -896,7 +885,7 @@ export class CallService {
     const link=c.link;if(!link||!link.joined.has(userId))return;
     if(this.acceptedWithoutMedia(c,userId))void this.endAcceptedWithoutMedia(c,userId).catch(e=>this.logRingEnd(c,e));
     const role=this.roleOf(c,userId);const wasPair=link.joined.size>=2;
-    link.joined.delete(userId);link.joinNotified.delete(userId);c.conns.delete(userId);c.goneSince.delete(userId);c.tokens.delete(userId);c.slots.delete(userId);c.detachedNotified?.delete(userId);c.detachedSince?.delete(userId);
+    link.joined.delete(userId);c.conns.delete(userId);c.goneSince.delete(userId);c.tokens.delete(userId);c.slots.delete(userId);c.detachedNotified?.delete(userId);c.detachedSince?.delete(userId);
     if(this.live.get(userId)===c.id)this.live.delete(userId);
     // A never-present occupant (Accept without media) had no call: the peer still sees it leave, but no duration is posted.
     for(const other of link.joined)this.d.emitUser(other,"call:peer",{callId:c.id,userId,online:false,left:true});

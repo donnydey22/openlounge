@@ -349,24 +349,11 @@ export function Notifier({ children }: { children: React.ReactNode }) {
       banner({ title: n.title, body: n.body || undefined, avatar, href: n.url, key: n.tag });
     };
 
-    const onCallJoined = (n: { callId?: unknown; by?: unknown; name?: unknown }) => {
-      if (typeof n?.callId !== "string" || !/^[\w-]{1,80}$/.test(n.callId) || typeof n.by !== "string" || n.by === meIdRef.current) return;
-      const name = typeof n.name === "string" && n.name.trim() ? n.name.trim().slice(0, 80) : "Your pair member";
-      const body = `${name} joined your Open Lounge call — tap to join`;const url = `/call/${n.callId}`;const tag = `call-joined:${n.callId}:${n.by}`;
-      if (pageHidden()) {
-        if (!nativePlatform() && osEnabled()) void showOsNotification({ title: "Open Lounge", body, tag, url });
-        return; // native background delivery is the server's ordinary APNs/FCM alert, never a ring
-      }
-      banner({ title: "Open Lounge", body, href: url, key: tag });
-    };
-
-    socket.on("call:joined", onCallJoined);
     socket.on("notify:activity", onActivity);
     socket.on("room:presence", onPresence);
     socket.on("chat:message", onChat);
     socket.on("dm:message", onDm);
     return () => {
-      socket.off("call:joined", onCallJoined);
       socket.off("notify:activity", onActivity);
       socket.off("room:presence", onPresence);
       socket.off("chat:message", onChat);

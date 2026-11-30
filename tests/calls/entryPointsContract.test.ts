@@ -11,7 +11,7 @@ const provider = readFileSync("src/components/calls/CallProvider.tsx", "utf8");
 const matches = (source: string, re: RegExp) => assert.ok(re.test(source), re.toString());
 const misses = (source: string, re: RegExp) => assert.ok(!re.test(source), `unexpected ${re}`);
 
-test("only the header video icon rings; middle Start uses the same resolved-room join without ring intent", () => {
+test("only the header video icon rings; middle ➕ only posts a link card (no join, no ring: Donny t6334u)", () => {
   const flow = thread.slice(thread.indexOf("const openPairRoom"), thread.indexOf("const createCallLink"));
   matches(flow, /if \(roomFlow\.current\) return roomFlow\.current/);
   matches(flow, /await callEngine\.openPeerLink\(peer\.id, ring\)/);
@@ -22,7 +22,10 @@ test("only the header video icon rings; middle Start uses the same resolved-room
   matches(engine, /await this\.joinCreatedLink\(r\.call, ring\)/);
   matches(engine, /policy\.delays\[attempt\]/);
   matches(thread, /const callPeer = .*openPairRoom\(true\)/);
-  matches(thread, /const startLinkCall = .*openPairRoom\(false\)/);
+  const post = thread.slice(thread.indexOf("const postCallLink"), thread.indexOf("const createCallLink"));
+  matches(post, /request<[^>]*>\("call:link", \{ peerId: peer\.id, join: false, post: true \}\)/);
+  misses(post, /openPairRoom|openPeerLink|joinCreatedLink|call:join|copyNativeText|shareLink/);
+  matches(thread, /onCall=\{canCall \? postCallLink : undefined\}/);
   matches(engine, /joinCreatedLink\(c: CallInfo, ring = false\)/);
   matches(engine, /"call:join", \{ callId: c\.id, platform: nativePlatform\(\) \?\? "web", ring: opts\.ring === true \}/);
 });
@@ -68,7 +71,7 @@ test("ordinary durable URL entry joins immediately with camera + mic and no link
 });
 
 test("Talk Live exposes both call actions with busy states and leaves the green drop-in action separate", () => {
-  matches(actions, /data-testid="dm-call-start"[\s\S]{0,900}Start an Open Lounge call/);
+  matches(actions, /data-testid="dm-call-start"[\s\S]{0,900}Post an Open Lounge call link/);
   matches(actions, /data-testid="dm-call-link"[\s\S]{0,900}Create Open Lounge call link/);
   matches(actions, /const startCall =[\s\S]{0,250}await onCall\(\)/);
   matches(actions, /const createLink =[\s\S]{0,250}await onCreateLink\(\)/);

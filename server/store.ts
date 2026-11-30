@@ -3,6 +3,7 @@
 // All reads are served from memory; writes are flushed to the backend on a debounce (~800 ms) and on shutdown.
 
 import fs from "node:fs";
+import { callCardToUpdate } from "./callCard";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { log } from "./log";
@@ -204,6 +205,7 @@ export function normalizeReactionEmoji(raw: unknown): string | null {
   return /^\p{Extended_Pictographic}$/u.test(e) && !/^\p{Emoji_Presentation}$/u.test(e) ? `${e}\uFE0F` : e;
 }
 const rand = <T,>(arr: T[]): T | undefined => arr[Math.floor(Math.random() * arr.length)];
+
 
 export class Store {
   users = new Map<string, UserRecord>();
@@ -2395,10 +2397,12 @@ export class Store {
     return { ok: true };
   }
 
-  /** One server-derived bubble per durable room; each invitation updates it in place. */
-  appendCallMessage(meta: CallMeta, calleeId: string) {
+  /** Server-derived room bubbles: each invitation/session updates the room's newest card in place. fresh (the middle ➕
+   *  "post a link" action, Donny t6334u) appends a new joinable card at the end of the chat unless the newest message
+   *  already is this room's card; older cards stay and still open the same always-live room. */
+  appendCallMessage(meta: CallMeta, calleeId: string, opts?: { fresh?: boolean }) {
     const key=conversationId(meta.callerId,calleeId);
-    const existing = this.dms.get(key)?.find(m => m.kind === "call" && m.call?.id === meta.id);
+    const existing = callCardToUpdate(this.dms.get(key), meta.id, opts?.fresh === true);
     const kindWord = meta.video ? "video call" : "audio call";
     const icon = meta.video ? "📹" : "📞";
     const dur = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;

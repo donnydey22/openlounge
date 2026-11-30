@@ -132,7 +132,7 @@ async function main() {
       // per-IP HTTP rate limits (hardening) in front of every API / auth route except the health check
       const u = (req.url ?? "").split("?")[0];
       // signed media file URLs (images in a scrolling chat, video range requests) are exempt; uploads get their own bucket
-      if (u !== "/api/health" && !isMediaFileRequest(u) && limited(req, res, u.includes("/auth/") ? "auth" : u === "/api/livekit/token" ? "livekit" : u.startsWith("/api/media/") ? "media" : "api")) return;
+      if (u !== "/api/health" && u !== "/api/version" && !isMediaFileRequest(u) && limited(req, res, u.includes("/auth/") ? "auth" : u === "/api/livekit/token" ? "livekit" : u.startsWith("/api/media/") ? "media" : "api")) return;
       void api(req, res).catch((err) => {
         if (err instanceof BodyTooLarge || err instanceof BadJson) return json(res, err.status, { ok: false, error: err.message });
         const transient = isTransientPgError(err);

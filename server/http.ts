@@ -32,6 +32,7 @@ export function json(res: ServerResponse, status: number, body: unknown) {
   res.end(JSON.stringify(body));
 }
 
+const BOOT_ID = `boot-${Date.now().toString(36)}`;
 /** JSON body (hardening): 16 KB default (HTTP_MAX_BODY_BYTES), 413 above, 400 on malformed JSON (caught in index.ts). */
 const readJson = (req: IncomingMessage, limit = Number(process.env.HTTP_MAX_BODY_BYTES || 16_384)) => readJsonBody(req, limit);
 
@@ -88,6 +89,11 @@ export async function api(req: IncomingMessage, res: ServerResponse) {
   if (url.startsWith("/api/groups/") && (await handleGroupsApi(req, res, url))) return;
   // photos / videos / documents / voice notes: uploads, signed file URLs, view once, delete now (server/media)
   if (url.startsWith("/api/media/")) return handleMediaApi(req, res, url);
+  // Build id the page compares on resume/reconnect to reload onto a new deploy (src/lib/staleReload.ts). No secrets.
+  if (url === "/api/version") {
+    res.setHeader("Cache-Control", "no-store");
+    return json(res, 200, { build: process.env.RAILWAY_DEPLOYMENT_ID || process.env.RAILWAY_GIT_COMMIT_SHA || BOOT_ID });
+  }
   if (url === "/api/health") {
     const db = await Promise.race([store.storageStatus(), new Promise<null>((r) => setTimeout(() => r(null), 2000))]).catch(() => null);
     return json(res, 200, {

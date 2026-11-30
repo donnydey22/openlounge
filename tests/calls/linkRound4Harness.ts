@@ -20,7 +20,7 @@ export function linkHarness(initialHook?: LinkHook) {
   const foreground = new Set(["a", "b", "c"]);
   const blocked = new Set<string>();
   const pushes: string[] = [];
-  const joinPushes: { userId: string; callId: string; by: string; at: number }[] = [];
+  const posts: boolean[] = [];
   const closed: string[] = [];
   const clock = { now: 1_700_000_000_000 };
   let sequence = 0;
@@ -43,12 +43,11 @@ export function linkHarness(initialHook?: LinkHook) {
     peer: (id) => ({ id, name: id === "b" ? "Sam" : id, color: "#000", photoUrl: null }),
     policy: (a, b) => blocked.has(`${a}>${b}`) || blocked.has(`${b}>${a}`) ? { ok: false, reason: "blocked", error: "Unavailable" } : { ok: true },
     inRoom: () => false,
-    appendCallMessage: (meta) => { messages.push(meta); },
+    appendCallMessage: (meta, _to, opts) => { messages.push(meta); posts.push(opts?.fresh === true); },
     selectMedia: backend,
     now: () => clock.now,
     log: () => {},
-    push: { incoming: (_u, c) => { pushes.push(`incoming:${c.invitationId}`); }, repush: (_u, c) => { pushes.push(`repush:${c.invitationId}`); }, cancel: () => {},
-      joined: (userId, call, by, at) => { joinPushes.push({ userId, callId: call.id, by: by.id, at }); } },
+    push: { incoming: (_u, c) => { pushes.push(`incoming:${c.invitationId}`); }, repush: (_u, c) => { pushes.push(`repush:${c.invitationId}`); }, cancel: () => {} },
     olcallEvent: ((event: OlcallEvent, id: string, meta?: OlcallEventMeta) => {
       events.push({ event, id, meta }); return hook(event, id, meta);
     }) as never,
@@ -75,7 +74,7 @@ export function linkHarness(initialHook?: LinkHook) {
     },
   });
   return {
-    service, rows, events, emitted, messages, issued, connected, foreground, blocked, pushes, joinPushes, closed, clock,
+    service, rows, events, emitted, messages, issued, connected, foreground, blocked, pushes, posts, closed, clock,
     setHook: (next: LinkHook) => { hook = next; },
     terminations: () => terminations,
     flush: () => new Promise<void>((resolve) => setImmediate(resolve)),

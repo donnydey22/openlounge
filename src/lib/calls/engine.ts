@@ -1608,9 +1608,6 @@ export class CallEngine {
     void this.rtc?.setOutput(this.webSinkId || null);
   }
 
-  setMinimized(minimized: boolean) {
-    this.set({ minimized });
-  }
   clearError() {
     this.set({ error: null });
   }

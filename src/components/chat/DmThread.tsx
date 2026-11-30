@@ -1462,8 +1462,9 @@ export function DmThread({
     for (let i = (messages?.length ?? 0) - 1; i >= 0; i--) if (messages![i].kind === "dropin" && messages![i].roomId) return messages![i].roomId!;
     return null;
   }, [messages]);
-  // Header and middle entry share ONE in-flight resolved-room operation. Only the header video icon supplies ring
-  // intent; middle, bubble and URL entry join the same durable room silently. Bottom Create Link remains resolve-only.
+  // Header video icon = the only ring (it joins the room and rings). Middle ➕ "Post a call link" only posts a joinable
+  // card in the chat (Donny t6333u-t6335u: no join, no ring, no push, no call screen). Bottom Create Link = copy/share.
+  // Tapping a card (either side) joins the always-live room.
   const canCall = !!peer && !isGroup && !peer.isBot && !peer.deleted && !iBlocked && !hiddenPeer;
   const roomFlow = useRef<Promise<boolean> | null>(null);
   const resolvedRoomUrl = useRef<string | null>(null);
@@ -1489,7 +1490,19 @@ export function DmThread({
     return flow;
   }, [peer, toast]);
   const callPeer = useCallback((_video: boolean) => { void openPairRoom(true); }, [openPairRoom]);
-  const startLinkCall = useCallback(async () => { await openPairRoom(false); }, [openPairRoom]);
+  const postCallLink = useCallback(async () => {
+    if (!peer) return;
+    setCallBusy(true);
+    try {
+      // Resolve the pair's always-live room and post ONE fresh joinable card. Nothing joins, rings or opens a call screen.
+      const r = await request<{ url: string; call?: CallInfo }>("call:link", { peerId: peer.id, join: false, post: true });
+      if (!r.call?.link || !r.url) throw new Error("link");
+      resolvedRoomUrl.current = r.url;
+      stickToBottom.current = true;
+    } catch {
+      toast("Couldn't post the link. Try again.");
+    } finally { setCallBusy(false); }
+  }, [peer, request, toast]);
   const createCallLink = useCallback(async () => {
     if (!peer) return;
     setCallBusy(true);
@@ -1906,7 +1919,7 @@ export function DmThread({
           )}
         </div>
         <div className="flex items-end gap-2" data-composer-row>
-        {peer && !peer.isBot && <DmRoomActions peerId={peerId} peerName={peer.name} disabled={messages === null || offline} onSent={onCardSent} onCall={canCall ? startLinkCall : undefined} onCreateLink={canCall ? createCallLink : undefined} />}
+        {peer && !peer.isBot && <DmRoomActions peerId={peerId} peerName={peer.name} disabled={messages === null || offline} onSent={onCardSent} onCall={canCall ? postCallLink : undefined} onCreateLink={canCall ? createCallLink : undefined} />}
         {canAttach && <MediaAttach ctx={mediaCtx} disabled={messages === null} pasted={pastedFiles} onPastedConsumed={clearPasted} />}
         <div className="min-w-0 flex-1">
         <ChatComposer

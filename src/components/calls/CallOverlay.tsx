@@ -2,9 +2,9 @@
 
 // Telegram-style call UI: incoming (blurred avatar, Accept pulse / Decline / Message), outgoing (Calling… →
 // Ringing…), in-call audio + video (draggable self-view PiP that snaps to corners, tap to swap), weak connection +
-// reconnecting banners, call timer, and the minimized green bar.
+// reconnecting banners and call timer (no minimized bar: Donny t6333u).
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ChevronDown, Mic, MicOff, MessageCircle, PhoneOff, RefreshCw, Video, VideoOff, X } from "lucide-react";
+import { Mic, MicOff, MessageCircle, PhoneOff, RefreshCw, Video, VideoOff, X } from "lucide-react";
 import { Avatar } from "@/components/Avatar";
 import { useApp } from "@/components/AppProvider";
 import { callEngine, fmt, type CallSnapshot } from "@/lib/calls/engine";
@@ -397,25 +397,6 @@ function Controls({ s }: { s: CallSnapshot }) {
   );
 }
 
-function MiniBar({ s }: { s: CallSnapshot }) {
-  const p = peerOf(s);
-  useEffect(() => {
-    const html = document.documentElement;
-    html.setAttribute("data-call-bar", "");
-    return () => html.removeAttribute("data-call-bar");
-  }, []);
-  return (
-    <button type="button" data-testid="call-bar" onClick={() => callEngine.setMinimized(false)} className={cn(css.bar, "flex w-full items-center justify-center gap-2 bg-emerald-500 px-4 text-[13px] font-semibold text-white")}>
-      <span className="flex h-7 min-w-0 items-center gap-2">
-        <span className={cn("h-2 w-2 shrink-0 rounded-full bg-white", css.barDot)} />
-        <span className="truncate">{p.name}</span>
-        <span className="shrink-0 tabular-nums opacity-90">{statusText(s)}</span>
-        <span className="shrink-0 opacity-80 max-[340px]:hidden">· Tap to return</span>
-      </span>
-    </button>
-  );
-}
-
 export function CallOverlay() {
   const s = useCall();
   const active = s.ui === "active" || s.ui === "connecting";
@@ -478,12 +459,6 @@ export function CallOverlay() {
       if (idle.current) clearTimeout(idle.current);
     };
   }, [video, poke]);
-  // Escape minimizes; the system back gesture shouldn't silently leave a call screen half-open
-  useEffect(() => {
-    const k = (e: KeyboardEvent) => e.key === "Escape" && active && callEngine.setMinimized(true);
-    window.addEventListener("keydown", k);
-    return () => window.removeEventListener("keydown", k);
-  }, [active]);
 
   const bigWhich: "local" | "remote" = s.remoteCam && s.camOn ? (swap ? "local" : "remote") : s.remoteCam ? "remote" : "local";
   const showPip = s.remoteCam && s.camOn;
@@ -545,7 +520,7 @@ export function CallOverlay() {
   if (!s.ui && s.elsewhere) return <ElsewherePill e={s.elsewhere} />;
   if (!s.ui || !s.call) return null;
   if (s.ui === "prejoin") return <LinkJoin s={s} />;
-  if (s.minimized && s.ui !== "incoming" && (s.ui !== "ended" || s.endedVideo)) return <MiniBar s={s} />;
+  // Donny t6333u: no minimized green in-call bar. The room screen stays until End call.
   const p = peerOf(s);
   const ringing = s.ui === "outgoing" || s.ui === "incoming";
   const nativeFullscreen = s.nativeVideo && !s.minimized && (s.ui === "connecting" || s.ui === "active") && video;
@@ -560,13 +535,7 @@ export function CallOverlay() {
       <div className="relative z-[6] flex h-full flex-col pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]">
         {/* top bar */}
         <div className={cn("flex h-14 shrink-0 items-center justify-between px-3", css.controls, ctlHidden && css.controlsHidden)}>
-          {s.ui !== "incoming" && s.ui !== "ended" ? (
-            <button type="button" onClick={() => callEngine.setMinimized(true)} aria-label="Minimize call" data-testid="call-minimize" className={cn("grid h-10 w-10 place-items-center rounded-full bg-white/10 backdrop-blur-md", css.btn)}>
-              <ChevronDown className="h-6 w-6" />
-            </button>
-          ) : (
-            <span />
-          )}
+          <span />
           <span className="flex items-center gap-2 text-xs font-medium text-white/80">
             {active && <Bars q={s.quality} />}
           </span>
