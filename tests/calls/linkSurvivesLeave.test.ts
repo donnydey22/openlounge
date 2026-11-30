@@ -19,7 +19,10 @@ test("socket loss notifies the peer, then grace removes only the disconnected oc
     assert.equal(h.record(id).link.joined.has("a"), false); assert.equal(h.record(id).link.joined.has("b"), true);
     assert.equal(h.record(id).fsm.callee, bLeg); assert.deepEqual(h.closed, []);
     assert.ok(h.emitted.some((e) => e.userId === "b" && e.event === "call:peer" && e.data.userId === "a" && e.data.left === true));
-    assert.equal(h.messages.filter((m) => m.id === id && m.outcome === "completed").at(-1)?.durationSec, 45);
+    // t6349u room lifetime: B is still in -> no final duration yet; it is posted once B leaves too
+    assert.ok(!h.messages.some((m) => m.id === id && m.outcome === "completed" && m.durationSec > 0));
+    await h.service.hangup(id, "b"); await h.flush();
+    assert.ok((h.messages.filter((m) => m.id === id && m.outcome === "completed").at(-1)?.durationSec ?? 0) >= 45);
   } finally { h.service.dispose(); }
 });
 

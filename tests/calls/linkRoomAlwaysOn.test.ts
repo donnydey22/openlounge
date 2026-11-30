@@ -68,7 +68,6 @@ test("G17 client: one door — no ring-first start(); Leave always works in a li
   assert.equal(typeof e.start, "undefined", "the page's ring-first call path is removed");
   e.meId = "a"; e.netLog = () => {}; e.diag = () => {};
   e.set({ call: { id: "L1", link: true, callerId: "a", calleeId: "b", caller: { id: "a", name: "A" }, callee: { id: "b", name: "Keiko" } }, role: "caller", ui: "connecting" });
-  e.connectingSince = Date.now();
   assert.equal(e.hangupAllowed(), true, "link room: Leave is never gated");
   const calls: any[] = [];
   e.openPeerLink = async (peer: string, ring: boolean) => { calls.push(["open", peer, ring]); return { ok: true }; };

@@ -98,9 +98,8 @@ test("a drop longer than the grace releases only that occupant and preserves the
   const left = await waitFor(() => inA.find((e) => e.ev === "call:peer" && e.data.callId === callId && e.data.userId === id(B) && e.data.left === true), 6000);
   assert.ok(left.at - off.at >= 1100, `released ${left.at - off.at}ms after the drop`);
   assert.equal(inA.some((e) => e.ev === "call:state" && e.data.call.id === callId && e.data.call.phase === "ended"), false);
-  const msg = await waitFor(() => inA.findLast((e) => e.ev === "dm:message" && e.data.call?.id === callId && e.data.call.outcome === "completed"));
-  assert.equal(msg.data.call.outcome, "completed");
-  assert.ok(msg.data.call.durationSec >= 1);
+  // t6349u room lifetime: A is still in, so the room stays live and no final duration is posted yet
+  assert.equal(inA.some((e) => e.ev === "dm:message" && e.data.call?.id === callId && e.data.call.outcome === "completed" && e.data.call.durationSec >= 1), false);
   assert.equal((await A.client.req("call:current", {})).call?.id, callId);
   const c = await reconnectB();
   B = { ...B, client: c };
@@ -108,4 +107,7 @@ test("a drop longer than the grace releases only that occupant and preserves the
   const room = await A.client.req("call:get", { callId });
   assert.ok(room.ok); assert.equal(room.call.roomRevoked, undefined);
   await A.client.req("call:hangup", { callId });
+  // both have left: now the final duration is posted
+  const msg = await waitFor(() => inA.findLast((e) => e.ev === "dm:message" && e.data.call?.id === callId && e.data.call.outcome === "completed" && e.data.call.durationSec >= 1));
+  assert.ok(msg.data.call.durationSec >= 1);
 });

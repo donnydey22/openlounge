@@ -80,6 +80,14 @@ export function wireCalls(io: WsHub, isForeground: (userId: string) => boolean) 
       return false;
     },
     isForeground,
+    // t6350u: live-room presence. A backgrounded (hidden) socket is tolerated (WebView may be paused mid-call); an app
+    // kill closes the socket (connClosed) and a network loss stops the pongs.
+    silentMs: (userId) => {
+      let best = Infinity;
+      for (const c of io.members(`user:${userId}`)) { if (c.hidden) return 0; best = Math.min(best, Date.now() - c.lastPongAt); }
+      return best === Infinity ? 0 : best;
+    },
+    pingUser: (userId) => { for (const c of io.members(`user:${userId}`)) if (!c.hidden && c.ws.readyState === c.ws.OPEN) c.ws.ping(); },
     connCount: (userId) => {
       let n = 0;
       for (const _ of io.members(`user:${userId}`)) n++;

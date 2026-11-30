@@ -49,6 +49,8 @@ export class Conn {
   private handlers = new Map<string, Handler>();
   private closeHandlers: (() => void)[] = [];
   alive = true;
+  /** t6350u: last pong (or inbound frame) — live-room presence reads it to tell a network loss within seconds */
+  lastPongAt = Date.now();
   /** client says it is backgrounded (tolerate missed pongs, see HIDDEN_MAX_MISSED) */
   hidden = false;
   missed = 0;
@@ -300,10 +302,10 @@ export class WsHub {
     const conn = new Conn(ws, this);
     this.conns.set(conn.id, conn);
     metrics.inc("ws_connections_total");
-    ws.on("pong", () => (conn.alive = true));
+    ws.on("pong", () => { conn.alive = true; conn.lastPongAt = Date.now(); });
     ws.on("message", (buf) => {
       conn.alive = true;
-      conn.lastMsgAt = Date.now();
+      conn.lastMsgAt = conn.lastPongAt = Date.now();
       void conn.dispatch(buf.toString());
     });
     ws.on("close", (code: number, reason: Buffer) => {

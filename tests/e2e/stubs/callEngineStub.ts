@@ -76,7 +76,7 @@ class Stub {
   freeze() {
     for (const el of [...els.remote, ...els.local]) el.dispatchEvent(new Event("olcall:freeze"));
   }
-  setMinimized() {}
+  minimize() {}
   dismiss() { this.reset(); }
   retry() {}
   toggleCam() {}

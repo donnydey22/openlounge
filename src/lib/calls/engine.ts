@@ -31,7 +31,6 @@ export type PeerLinkEntry = { ok: true; offline: false; url: string } | { ok: fa
 /** Where a hang-up came from: the page's End button, a native End (CallKit / Telecom / call screen), or a failure path. */
 export type HangupSource = "button" | "native" | "failure";
 /** Connecting stalled this long: the End button comes back so nobody is stuck on a dead call screen. */
-export const CONNECTING_ESCAPE_MS = 20_000;
 
 export interface CallSnapshot {
   call: CallInfo | null;
@@ -60,6 +59,8 @@ export interface CallSnapshot {
   /** Durable-room stage presence, independent of the room's ringing/active phase. */
   peerPresent: boolean;
   peerLeft: boolean;
+  /** t6350u: the server says their app/network is gone (offline notice, not an End): "<name> disconnected · waiting". */
+  peerDropped: boolean;
   remoteFrame: boolean;
   connectedAt: number | null;
   endedText: string | null;
@@ -108,6 +109,7 @@ const initial = (): CallSnapshot => ({
   peerReconnecting: false,
   peerPresent: false,
   peerLeft: false,
+  peerDropped: false,
   remoteFrame: false,
   connectedAt: null,
   endedText: null,
@@ -207,7 +209,6 @@ export class CallEngine {
   /** "Call again" after this tap's header ring ended unanswered / declined rings again through the link door. */
   private retryRings = false;
   /** when the FSM entered Connecting (hang-up gate escape clock); null outside Connecting */
-  private connectingSince: number | null = null;
   private keyframes: KeyframeOnJoin | null = null;
   private linkRetryAttempt = 0;
   private linkRetryTimer: ReturnType<typeof setTimeout> | null = null;
@@ -221,12 +222,12 @@ export class CallEngine {
   };
   snapshot = () => this.s;
   private set(patch: Partial<CallSnapshot>) {
+    // t6350u: back in the room (any presence source) or an explicit leave clears the "disconnected" waiting state
+    if ((patch.peerPresent === true || patch.peerLeft === true) && patch.peerDropped === undefined) patch = { ...patch, peerDropped: false };
     const was = this.s.reconnecting;
-    const wasUi = this.s.ui;
     const wasPeer = this.s.peerPresent;
     this.s = { ...this.s, ...patch, v: this.s.v + 1 };
     if (!wasPeer && this.s.peerPresent) this.onPeerArrived();
-    if (this.s.ui !== wasUi) this.connectingSince = this.s.ui === "connecting" ? Date.now() : null;
     if (this.s.reconnecting !== was) this.armStuckGuard();
     if (typeof window !== "undefined") (window as unknown as { __olCallLive?: boolean }).__olCallLive = this.busy;
     for (const l of this.listeners) l();
@@ -718,47 +719,40 @@ export class CallEngine {
     this.set({ ...initial(), v: this.s.v + 1 });
   }
 
-  /**
-   * Hang-up gate (Donny, Nov 19 2026): a person's hang-up (End button, native CallKit / Telecom / call-screen End) only
-   * ends the call in the FSM Active state, or as Cancel while the caller's ring is still going (outgoing). During
-   * Connecting the End button is disabled and stray taps / native lifecycle hang-ups are ignored (logged as
-   * hangup-blocked) so nothing kills the call between answer and media. ICE disconnected/failed never hang up: they
-   * enter NetworkRecovery (2.5 s relay-only restart ladder); only an exhausted ladder or a failed native connect ends
-   * the call, as a failure. If Connecting stalls past CONNECTING_ESCAPE_MS the End button comes back (the call server's
-   * own 20 s ceiling ends it before that in practice).
-   */
-  hangupAllowed(at: number = Date.now()): boolean {
-    const ui = this.s.ui;
-    if (ui === "active") return true;
-    if (this.ringOut) return true; // the caller banner's End always cancels a ring that is still unanswered
-    // t6332u: in the pre-seeded link room Leave always works (the server only releases this occupant; the room lives on).
-    if (this.s.call?.link) return true;
-    if (ui === "connecting") return this.connectingSince !== null && at - this.connectingSince >= CONNECTING_ESCAPE_MS;
-    return false;
+  /** Donny t6349u: ending is instant on every platform, no gate (the Nov 19 hang-up gate and its Connecting escape window were
+   *  deleted). Kept as a constant-true read for UI that asks; the End button is never disabled. */
+  hangupAllowed(): boolean {
+    return true;
+  }
+
+  /** Donny t6349u: minimize the room into the floating mini window (media keeps flowing: display only, no media call).
+   *  Only a live room (connecting / active) minimizes; tapping the mini window restores. Not the deleted green bar. */
+  minimize(on: boolean) {
+    if (on && this.s.ui !== "connecting" && this.s.ui !== "active") return;
+    if (this.s.minimized === on) return;
+    this.diag("minimize", { on });
+    this.set({ minimized: on });
   }
 
   async hangup(source: HangupSource = "failure") {
     const call = this.s.call;
     if (!call) return;
     const user = source !== "failure";
-    // iPhone: CallKit / the app's call screen have already ended the call and closed native media before telling the
-    // page, so the page must follow (logged with its source); the iOS screen gates its own End button natively.
-    const iosNative = source === "native" && nativePlatform() === "ios";
-    if (user && !iosNative && !this.hangupAllowed()) {
-      this.diag("hangup-blocked", { source });
-      return;
-    }
     this.diag("hangup", { source, connectedMs: this.s.connectedAt ? Date.now() - this.s.connectedAt : -1 });
     if (this.ringOut && ringing() === "outgoing") stopTones(); // caller cancel ends the banner ringback
     this.ringOut = null; // caller cancel: the server ends the invitation (cancelled); the app closes its own banner
     buzz("light");
+    const dur = this.s.connectedAt ? Math.round((Date.now() - this.s.connectedAt) / 1000) : 0;
+    const text = this.s.ui === "active" ? `Call ended · ${fmt(dur)}` : this.preConnectEndText();
+    // Donny t6349u: a person's End is instant — the call UI (screen, mini window, native screen via call:ended) goes
+    // first, in this same tick, then the server leave and the media release. A failure keeps its short notice card.
+    if (user) this.set({ ...initial(), v: this.s.v + 1 });
+    postNative({ type: "call:ended", callId: call.id, invitationId: call.invitationId ?? null, sessionSeq: call.sessionSeq ?? 0 });
     if (call.id) void this.req("call:hangup", { callId: call.id }).catch(() => {});
     this.olSig?.hangup(); // the call server drops this leg now (link) / ends the rung call, not after the socket grace
-    const dur = this.s.connectedAt ? Math.round((Date.now() - this.s.connectedAt) / 1000) : 0;
     playHangup();
-    postNative({ type: "call:ended", callId: call.id, invitationId: call.invitationId ?? null, sessionSeq: call.sessionSeq ?? 0 });
-    this.teardownMedia();
-    this.endWith(call, this.s.ui === "active" ? `Call ended · ${fmt(dur)}` : this.preConnectEndText(), false);
+    if (user) this.teardownMedia();
+    else this.endWith(call, text, false);
   }
 
   // ---------- caller banner (DM header video ring) ----------
@@ -904,11 +898,11 @@ export class CallEngine {
     const wasIncoming = this.s.ui === "incoming";
     this.ringStop(outcome === "cancelled" || outcome === "missed" ? "cancel" : "end");
     stopTones();
-    this.teardownMedia();
     // a call answered early in CallKit (iOS b72) whose media never came up ends as failed, not as a normal hang-up
     postNative({ type: "call:ended", callId: call.id, invitationId: call.invitationId ?? null, sessionSeq: call.sessionSeq ?? 0, ...(outcome === "failed" ? { reason: "failed" } : {}) });
     if (wasIncoming || quiet) {
-      this.set({ ...initial(), v: this.s.v + 1 });
+      this.set({ ...initial(), v: this.s.v + 1 }); // UI first, then media (t6349u)
+      this.teardownMedia();
       return;
     }
     const dur = this.s.connectedAt ? Math.round((Date.now() - this.s.connectedAt) / 1000) : 0;
@@ -933,18 +927,25 @@ export class CallEngine {
                 : "Call ended";
     if (outcome === "completed") playHangup();
     else if (outcome !== "cancelled") playBusy();
-    this.endWith(call, text, lost || unreachable || (role === "caller" && (outcome === "missed" || outcome === "declined" || outcome === "busy")));
+    this.endWith(call, text, lost || unreachable || (role === "caller" && (outcome === "missed" || outcome === "declined" || outcome === "busy")), false);
   }
 
-  private endWith(call: CallInfo, text: string, canRetry: boolean) {
+  /** card=false (a normal end): no "Call ended" card / fade — the UI is cleared at once, then media is released
+   *  (Donny t6349u). A retry outcome (declined / no answer / lost) or a failure keeps its short notice card. */
+  private endWith(call: CallInfo, text: string, canRetry: boolean, card = true) {
     this.clearEnd();
     this.ringbackUntil = 0;
+    if (!canRetry && !card) {
+      this.set({ ...initial(), v: this.s.v + 1 });
+      this.teardownMedia();
+      return;
+    }
     const endedVideo = !canRetry && !!this.s.connectedAt && (this.s.ui === "active" || this.s.ui === "connecting") && (!!call.video || this.s.camOn || this.s.remoteCam);
     // hold the last decoded frame on every call tile before teardown stops the tracks (a locally stopped track fires
     // no "ended" event, so frameHold would otherwise paint one black frame before its watchdog notices)
     if (endedVideo) for (const el of [...this.videoEls.remote, ...this.videoEls.local]) try { el.dispatchEvent(new Event(CALL_FREEZE_EVENT)); } catch { /* non-DOM */ }
     this.teardownMedia();
-    this.set({ call: { ...call, phase: "ended" }, ui: "ended", endedText: text, canRetry, endedVideo, minimized: endedVideo && this.s.minimized, reconnecting: false });
+    this.set({ call: { ...call, phase: "ended" }, ui: "ended", endedText: text, canRetry, endedVideo, minimized: false, reconnecting: false });
     this.endTimer = setTimeout(() => this.set({ ...initial(), v: this.s.v + 1 }), canRetry ? 6000 : endedVideo ? ENDED_VIDEO_LINGER_MS : ENDED_LINGER_MS);
   }
   private clearEnd() {
@@ -1306,7 +1307,8 @@ export class CallEngine {
       this.keyframes?.update(this.mediaConnected(), true);
       return;
     }
-    this.set({ peerPresent: false, peerLeft: d.left === true, remoteCam: d.left === true ? false : this.s.remoteCam,
+    // t6350u: End (left) or app kill / network loss (offline) both flip the remaining side to a waiting state at once.
+    this.set({ peerPresent: false, peerLeft: d.left === true, peerDropped: d.left !== true, remoteCam: d.left === true ? false : this.s.remoteCam,
       remoteFrame: false, ...(d.left === true ? { peerReconnecting: false } : {}) });
     this.keyframes?.update(this.mediaConnected(), false);
     if (!this.mediaConnected()) {

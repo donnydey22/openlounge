@@ -75,10 +75,13 @@ test("G22 page: card tap opens the room by its URL; middle ➕ never joins", () 
   assert.doesNotMatch(post, /openPairRoom|openPeerLink|joinLink|call:join|ring: ?true/);
 });
 
-test("G23 no green in-call bar / 'Tap to return' / minimize on web (iOS + Android gates live in their repos)", () => {
+test("G23 (updated t6349u) the deleted green in-call bar never returns: bans only the old pill text and symbols", () => {
   const overlay = src("src/components/calls/CallOverlay.tsx");
-  assert.doesNotMatch(overlay, /Tap to return|function MiniBar|call-minimize|setMinimized/);
-  assert.doesNotMatch(src("src/lib/calls/engine.ts"), /setMinimized\(/);
+  const mini = src("src/components/calls/CallMiniWindow.tsx");
+  for (const f of [overlay, mini]) assert.doesNotMatch(f, /Tap to return|function MiniBar|<MiniBar|call-minibar|Waiting for [^"]*· Tap/);
+  assert.doesNotMatch(src("src/lib/calls/engine.ts"), /setMinimized\(/, "old minimize API (the green bar's) stays deleted");
+  // the new minimize is the floating mini window
+  assert.match(overlay, /<CallMiniWindow s=\{s\} \/>/);
 });
 
 test("G24 stale page guard: reload only onto a changed build, never in a call, once per build", () => {

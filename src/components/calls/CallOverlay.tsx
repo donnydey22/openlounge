@@ -4,7 +4,8 @@
 // Ringing…), in-call audio + video (draggable self-view PiP that snaps to corners, tap to swap), weak connection +
 // reconnecting banners and call timer (no minimized bar: Donny t6333u).
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Mic, MicOff, MessageCircle, PhoneOff, RefreshCw, Video, VideoOff, X } from "lucide-react";
+import { ChevronDown, Mic, MicOff, MessageCircle, PhoneOff, RefreshCw, Video, VideoOff, X } from "lucide-react";
+import { CallMiniWindow } from "./CallMiniWindow";
 import { Avatar } from "@/components/Avatar";
 import { useApp } from "@/components/AppProvider";
 import { callEngine, fmt, type CallSnapshot } from "@/lib/calls/engine";
@@ -16,7 +17,7 @@ import { baoTone } from "@/lib/calls/baoTone";
 import { AudioRouteButton, RouteNotice } from "./AudioRouteButton";
 import { LinkRoom } from "./LinkRoom";
 import { LinkJoin } from "./LinkJoin";
-import { CallStageStatus, inRoomUi, ringPulse, statusText } from "./stageStatus";
+import { CallStageStatus, inRoomUi, peerGone, ringPulse, statusText } from "./stageStatus";
 import css from "./calls.module.css";
 
 /** iPhone app video: show the local self-view this long after connect when the other side has no camera. */
@@ -390,7 +391,7 @@ function Controls({ s }: { s: CallSnapshot }) {
       <RoundBtn label={s.muted ? "Unmute" : "Mute"} active={s.muted} onClick={() => void callEngine.toggleMute()} testId="call-mute">
         {s.muted ? <MicOff className="h-6 w-6" /> : <Mic className="h-6 w-6" />}
       </RoundBtn>
-      <RoundBtn label="End call" danger disabled={!callEngine.hangupAllowed()} onClick={() => void callEngine.hangup("button")} testId="call-end">
+      <RoundBtn label="End call" danger onClick={() => void callEngine.hangup("button")} testId="call-end">
         <PhoneOff className="h-6 w-6" />
       </RoundBtn>
     </div>
@@ -520,7 +521,8 @@ export function CallOverlay() {
   if (!s.ui && s.elsewhere) return <ElsewherePill e={s.elsewhere} />;
   if (!s.ui || !s.call) return null;
   if (s.ui === "prejoin") return <LinkJoin s={s} />;
-  // Donny t6333u: no minimized green in-call bar. The room screen stays until End call.
+  // Donny t6349u: a minimized live room is the floating mini window (never the deleted t6333u green bar).
+  if (s.minimized && (s.ui === "connecting" || s.ui === "active")) return <CallMiniWindow s={s} />;
   const p = peerOf(s);
   const ringing = s.ui === "incoming";
   const nativeFullscreen = s.nativeVideo && !s.minimized && (s.ui === "connecting" || s.ui === "active") && video;
@@ -535,7 +537,13 @@ export function CallOverlay() {
       <div className="relative z-[6] flex h-full flex-col pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]">
         {/* top bar */}
         <div className={cn("flex h-14 shrink-0 items-center justify-between px-3", css.controls, ctlHidden && css.controlsHidden)}>
-          <span />
+          {s.ui === "connecting" || s.ui === "active" ? (
+            <button type="button" onClick={() => callEngine.minimize(true)} aria-label="Minimize call" data-testid="call-mini-btn" className={cn("grid h-10 w-10 place-items-center rounded-full bg-white/10", css.btn)}>
+              <ChevronDown className="h-5 w-5" />
+            </button>
+          ) : (
+            <span className="w-10" />
+          )}
           <span className="flex items-center gap-2 text-xs font-medium text-white/80">
             {active && <Bars q={s.quality} />}
           </span>
@@ -592,7 +600,7 @@ export function CallOverlay() {
         {/* center: avatar, name, status */}
         <div className={cn("flex min-h-0 flex-1 flex-col items-center justify-center gap-3 px-6 text-center", showStage && "justify-start pt-2", css.controls, ctlHidden && css.controlsHidden)}>
           {!showStage && (
-            <div className={cn(css.rings, "[@media(max-height:560px)]:scale-75")} data-testid="call-rings">
+            <div className={cn(css.rings, "[@media(max-height:560px)]:scale-75", peerGone(s) && "opacity-50 grayscale")} data-testid="call-rings" data-peer-gone={peerGone(s) ?? ""}>
               {/* in-room (Donny 12:54): only a ring pulses; an accepted call is the room, not a pulsing Connecting card */}
               {ringPulse(s.ui) && (
                 <>
@@ -608,7 +616,7 @@ export function CallOverlay() {
             <div className={cn("truncate font-semibold tracking-tight", showStage ? "text-xl drop-shadow" : "text-[28px] leading-tight max-[340px]:text-2xl")} data-testid="call-name">
               {p.name}
             </div>
-            <div className="mt-1 flex items-center justify-center gap-2 text-[15px] text-white/80 tabular-nums drop-shadow" data-testid="call-status">
+            <div className="mt-1 flex items-center justify-center gap-2 text-[15px] text-white/80 tabular-nums drop-shadow" data-testid="call-status" data-peer-gone={peerGone(s) ?? ""}>
               <CallStageStatus s={s} />
             </div>
           </div>

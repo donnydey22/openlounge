@@ -46,6 +46,9 @@ export const CALL_UNREACHABLE_MS = num("CALL_UNREACHABLE_MS", 10_000);
 export const CALL_DETACHED_MS = num("CALL_DETACHED_MS", 60_000);
 /** detached this long (≥ one sweep after detection) → the other side is told "reconnecting" */
 export const CALL_DETACHED_NOTICE_MS = num("CALL_DETACHED_NOTICE_MS", 5_000);
+/** t6350u: live-room presence tick (ping + check) and the silence after which the other side is told "disconnected". */
+export const CALL_PRESENCE_MS = num("CALL_PRESENCE_MS", 1_000);
+export const CALL_SILENT_MS = num("CALL_SILENT_MS", 4_500);
 /** callee's app went to the background while ringing in the foreground (no push yet) → push after this, if still hidden */
 export const CALL_BG_RING_PUSH_MS = num("CALL_BG_RING_PUSH_MS", 1_500);
 export const CALL_MAX_PER_10MIN = num("CALL_MAX_PER_10MIN", 12);
@@ -85,6 +88,11 @@ export interface CallDeps {
   emitUser(userId: string, ev: string, data: unknown): void;
   /** does the user have any open (authenticated) socket? */
   isConnected(userId: string): boolean;
+  /** t6350u: ms since the user's freshest foreground socket last answered a ping or sent a frame (0 = unknown / a hidden
+   *  socket is tolerated). A live-room occupant silent past CALL_SILENT_MS is told to the other side as offline at once. */
+  silentMs?(userId: string): number;
+  /** t6350u: ping this user's sockets now (live-room occupants only, every CALL_PRESENCE_MS) so silence shows in seconds. */
+  pingUser?(userId: string): void;
   /** does the user have a visible app/tab? (otherwise we push) */
   isForeground(userId: string): boolean;
   peer(userId: string): CallPeer | null;
@@ -222,6 +230,22 @@ export class CallService {
   constructor(private d: CallDeps) {
     this.sweeper = setInterval(() => this.sweep(), num("CALL_SWEEP_MS", 5_000));
     this.sweeper.unref();
+    // t6350u: a live room learns an app kill / network loss within seconds (socket close → next tick; silence → ~5 s),
+    // not only at the 5 s sweep / 10-20 s heartbeat reap, and never from ICE alone.
+    this.presenceTimer = setInterval(() => this.presenceTick(), CALL_PRESENCE_MS);
+    this.presenceTimer.unref();
+  }
+  private presenceTimer: NodeJS.Timeout;
+  private lastPing = 0;
+  private presenceTick() {
+    const now = this.now();
+    const ping = now - this.lastPing >= 2_000;
+    if (ping) this.lastPing = now;
+    for (const c of this.calls.values()) {
+      if (c.phase === "ended" || !c.link || c.link.joined.size === 0) continue;
+      if (ping) for (const u of c.link.joined) { try { this.d.pingUser?.(u); } catch { /* best effort */ } }
+      this.linkPresence(c, now);
+    }
   }
 
   private now() {
@@ -234,6 +258,7 @@ export class CallService {
 
   dispose() {
     clearInterval(this.sweeper);
+    clearInterval(this.presenceTimer);
     for (const c of this.calls.values()) if (c.timer) clearTimeout(c.timer);
   }
 
@@ -409,6 +434,11 @@ export class CallService {
     const id = this.live.get(userId);
     const c = id ? this.calls.get(id) : undefined;
     c?.conns.get(userId)?.delete(connId);
+    // t6350u: an app kill closes the socket; tell the other occupant now (after the hub drops this socket), not at the sweep.
+    if (c?.link && c.phase !== "ended" && c.link.joined.has(userId)) {
+      const t = setTimeout(() => { if (c.phase !== "ended" && c.link?.joined.has(userId)) this.linkPresence(c, this.now()); }, 0);
+      t.unref?.();
+    }
   }
 
   /** An ACTIVE call whose other participant once joined from a connection and has none left in the call (page/app gone,
@@ -571,7 +601,8 @@ export class CallService {
     // Completed room bubbles use session timestamps; an earlier missed invitation must not truncate a later session.
     const answered=outcome==="completed"?c.answeredAt:(inv?.answeredAt??c.answeredAt);
     const ended=outcome==="completed"?(c.endedAt??this.now()):(inv?.endedAt??this.now());
-    this.d.appendCallMessage({id:c.id,callerId:from,video:c.everVideo,outcome,durationSec:answered&&outcome==="completed"?Math.max(0,Math.round((ended-answered)/1000)):0,
+    this.d.appendCallMessage({id:c.id,callerId:from,video:c.everVideo,outcome,durationSec:answered&&outcome==="completed"&&!(c.link&&c.link.joined.size>0)?Math.max(0,Math.round((ended-answered)/1000)):0, // t6349u: a live room (someone still in) has no final duration yet
+      
       url:this.roomUrl(c.id),...(inv?{invitationId:inv.id,invitationStartedAt:inv.createdAt,...(inv.endedAt?{invitationEndedAt:inv.endedAt}:{})}:{}),
       ...(c.revokedAt?{roomRevoked:true,...(inv?.outcome&&inv.outcome!=="completed"?{ringTerminated:true}:{})}:{})},to,fresh?{fresh:true}:undefined);
   }
@@ -931,13 +962,16 @@ export class CallService {
   private releaseLinkOccupant(c:CallRec,userId:string,neverPresent=false){
     const link=c.link;if(!link||!link.joined.has(userId))return;
     if(this.acceptedWithoutMedia(c,userId))void this.endAcceptedWithoutMedia(c,userId).catch(e=>this.logRingEnd(c,e));
-    const role=this.roleOf(c,userId);const wasPair=link.joined.size>=2;
+    const role=this.roleOf(c,userId);
     link.joined.delete(userId);c.conns.delete(userId);c.goneSince.delete(userId);c.tokens.delete(userId);c.slots.delete(userId);c.detachedNotified?.delete(userId);c.detachedSince?.delete(userId);
     if(this.live.get(userId)===c.id)this.live.delete(userId);
     // A never-present occupant (Accept without media) had no call: the peer still sees it leave, but no duration is posted.
     for(const other of link.joined)this.d.emitUser(other,"call:peer",{callId:c.id,userId,online:false,left:true});
     c.phase=link.joined.size===2?"active":"calling";
-    if(!neverPresent&&wasPair&&link.hadPair&&!link.durationPosted){
+    // Donny t6349u room lifetime (Meet/Daily-style): one person leaving never closes the room — the other stays
+    // connected and the leaver can rejoin from the card (still "Join"). The session closes (its completed card with the
+    // duration) only once both members have left.
+    if(!neverPresent&&link.joined.size===0&&link.hadPair&&!link.durationPosted){
       link.durationPosted=true;c.endedAt=this.now();
       this.postRoom(c,"completed");this.reportFinishedInvitation(c);
     }
@@ -1137,6 +1171,35 @@ export class CallService {
     this.d.log?.("call end", { callId: c.id, outcome, durationSec, video: c.everVideo, by: opts.by === c.callerId ? "caller" : opts.by === c.calleeId ? "callee" : (opts.by ?? null), reason: opts.reason ?? null });
   }
 
+  /** Per-occupant presence of a durable room (sweep, presence tick, socket close). Disconnect state is strictly per
+   *  occupant: an offline notice at once when every socket is gone or silent, release past the reconnect grace. */
+  private linkPresence(c: CallRec, now: number) {
+    if (!c.link) return;
+    for (const u of [...c.link.joined]) {
+      const silent=(this.d.silentMs?.(u)??0)>CALL_SILENT_MS; // t6350u: network loss without a socket close
+      const attached=(c.conns.get(u)?.size??0)>0&&this.d.isConnected(u)&&!silent;
+      if(attached){
+        // A silent quick reconnect needs no synthetic recovery event; only answer an offline notice actually sent.
+        if(c.detachedNotified?.has(u)){
+          this.d.log?.("call peer back",{callId:c.id,who:u});
+          for(const other of c.link.joined)if(other!==u)this.d.emitUser(other,"call:peer",{callId:c.id,userId:u,online:true});
+        }
+        c.goneSince.delete(u);c.detachedNotified?.delete(u);c.detachedSince?.delete(u);continue;
+      }
+      const first=!c.goneSince.has(u);const gone=c.goneSince.get(u)??now;const elapsed=now-gone;
+      const connected=this.d.isConnected(u)&&!silent;c.goneSince.set(u,gone);
+      if(((!connected&&first)||elapsed>=CALL_DETACHED_NOTICE_MS)&&!c.detachedNotified?.has(u)){
+        (c.detachedNotified??=new Set()).add(u);
+        for(const other of c.link.joined)if(other!==u)this.d.emitUser(other,"call:peer",{callId:c.id,userId:u,online:false,graceMs:CALL_RECONNECT_GRACE_MS,
+          ...(connected?{detached:true}:{})});
+      }
+      if(elapsed<=CALL_RECONNECT_GRACE_MS)continue;
+      this.d.log?.("call lost",{callId:c.id,userId:u,...(this.d.lastCloseOf?.(u)??{})});
+      this.releaseLinkOccupant(c,u);
+    }
+    c.phase=c.link.joined.size===2?"active":"calling";
+  }
+
   private sweep() {
     const now = this.now();
     for (const c of this.calls.values()) {
@@ -1160,27 +1223,7 @@ export class CallService {
         }else c.orphanSince=null;
         // Disconnect state is strictly per occupant. The other media leg is never closed by stale redial,
         // peer-unreachable or reconnect-grace processing.
-        for (const u of [...c.link.joined]) {
-          const attached=(c.conns.get(u)?.size??0)>0&&this.d.isConnected(u);
-          if(attached){
-            // A silent quick reconnect needs no synthetic recovery event; only answer an offline notice actually sent.
-            if(c.detachedNotified?.has(u)){
-              this.d.log?.("call peer back",{callId:c.id,who:u});
-              for(const other of c.link.joined)if(other!==u)this.d.emitUser(other,"call:peer",{callId:c.id,userId:u,online:true});
-            }
-            c.goneSince.delete(u);c.detachedNotified?.delete(u);c.detachedSince?.delete(u);continue;
-          }
-          const first=!c.goneSince.has(u);const gone=c.goneSince.get(u)??now;const elapsed=now-gone;
-          const connected=this.d.isConnected(u);c.goneSince.set(u,gone);
-          if(((!connected&&first)||elapsed>=CALL_DETACHED_NOTICE_MS)&&!c.detachedNotified?.has(u)){
-            (c.detachedNotified??=new Set()).add(u);
-            for(const other of c.link.joined)if(other!==u)this.d.emitUser(other,"call:peer",{callId:c.id,userId:u,online:false,graceMs:CALL_RECONNECT_GRACE_MS,
-              ...(connected?{detached:true}:{})});
-          }
-          if(elapsed<=CALL_RECONNECT_GRACE_MS)continue;
-          this.d.log?.("call lost",{callId:c.id,userId:u,...(this.d.lastCloseOf?.(u)??{})});
-          this.releaseLinkOccupant(c,u);
-        }
+        this.linkPresence(c, now);
         c.phase=c.link.joined.size===2?"active":"calling";
         continue;
       }

@@ -13,7 +13,7 @@ const base = (patch: Partial<CallSnapshot>): CallSnapshot => ({
   role: "caller", ui: "active", minimized: false, muted: false, camOn: true, facing: "user",
   remoteCam: true, remoteMuted: false, speaker: true, speakerSupported: true, route: null, routes: [],
   routeSwitchable: true, routeNotice: null, quality: "excellent", reconnecting: false,
-  peerReconnecting: false, peerPresent: false, peerLeft: false, remoteFrame: false,
+  peerReconnecting: false, peerPresent: false, peerLeft: false, peerDropped: false, remoteFrame: false,
   connectedAt: Date.now() - 5000, endedText: null, canRetry: false, endedVideo: false,
   error: null, needsGesture: false, videoInvite: false, nativeAudio: false, nativeVideo: false,
   elsewhere: null, v: 0, ...patch,
