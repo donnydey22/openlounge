@@ -1,7 +1,7 @@
 // ONE source for the native builds offered on /download: the page labels AND the iOS install manifest
 // (/downloads/openlounge-ios.plist route) both read this, so a version label can never drift from the file.
 /** Android69: signed 0.3.52 (versionCode 69) from ol-phase3-impl 7154964 = 68 + Phase 3 + incoming-call banner + fix2 overlay suppression. Unit tests 108 pass. Physical-device calls not yet run. */
-/** Android73: signed 0.3.56 (versionCode 73) from chk-android ol-round6-android73 903404b (round 6: marimba caller ringback as the only ringback, verified page watchdog; join chime in posted rooms; ToneGenerator + call:outgoing ringback deleted). Unit tests 136/0; physical-device calls not yet run. */
+/** Android73: signed 0.3.56 (versionCode 73) from chk-android ol-round6-android73 60df735 (round 6: marimba caller ringback as the only ringback, verified page watchdog; join chime in posted rooms; ToneGenerator + call:outgoing ringback deleted; t6349u PiP minimize + instant End; t6350u peer left / dropped waiting state). Unit tests 142/0; physical-device calls not yet run. */
 /** (was current) Android72: signed 0.3.55 (versionCode 72) from chk-android ol-round6-middle-link 9c29826 (no minimize chevron / green in-call bar; middle ➕ posts a link only via the page). Unit tests 133/0; physical-device calls not yet run. */
 /** (was current) Android71: signed 0.3.54 (versionCode 71) from chk-android ol-round6-caller-banner 906cfb9 (caller banner on header video, no "Connecting" text anywhere, native ringback while ringing, banner holds for first remote frame). Unit tests 134/0; physical-device calls not yet run. */
 /** (was current) Android70: signed 0.3.53 (versionCode 70) from chk-android ol-round4 136d0a7 (round 6: Connecting screen removed, in-room UI on every call path). Unit tests 126/126; physical-device calls not yet run. */
@@ -10,7 +10,7 @@ export const ANDROID_RELEASE = {
   build: 73,
   file: "/downloads/openlounge-0.3.56-73.apk",
   size: "42.6 MB",
-  sha256: "45a42e6771fb956cf00db25bd90f4d4cb307287b5490314104766a68977d88e5",
+  sha256: "9b189328487cb294a508223737506e0129bc4f6ff9ac2f0619ff9f3ebfeb4c2a",
   qualifier: "test",
 } as const;
 /** Previous Android build offered on /download: 0.3.55 (72) test. Kept as an unlinked rollback file (stays in public/downloads and direct-hosted; restore = swap these two objects).
