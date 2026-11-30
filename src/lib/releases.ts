@@ -129,26 +129,27 @@ export const IOS_ARCHIVED_B113 = {
 } as const;
 /** iOS128, iOS130, both iOS131 files, iOS131 call-integration, iOS132, iOS135 and iOS136 remain in public/downloads and direct-hosted (unlinked). */
 /** iOS137 also stays in public/downloads and direct-hosted (unlinked). */
-/** iOS147 (0.4.0 build 147, Xcode 27.1 SDK) does not open on iOS 27 (needs UIScene). Its file stays in public/downloads and direct-hosted, unlinked. 151 is the rollback file (restore = swap these two objects). 150, 149, 148, 146, 145 and older also stay. */
+/** iOS147 (0.4.0 build 147, Xcode 27.1 SDK) does not open on iOS 27 (needs UIScene). Its file stays in public/downloads and direct-hosted, unlinked. 152 is the rollback file (restore = swap these two objects). 151, 150, 149, 148, 146, 145 and older also stay. */
 export const IOS_FALLBACK = {
-  version: "0.4.0",
-  build: 151,
-  bundleId: "com.donnydey.openlounge",
-  file: "/downloads/openlounge-ios-0.4.0-b151.ipa",
-  size: "10.1 MB",
-  sha256: "f5ba9a5dcae7ea402e742d3ad1f2fc3d4a4ba6c0a13e733547c429524cb0262a",
-} as const;
-/** iOS152: signed ad-hoc 0.4.0 (build 152) from openlounge-ios ol-round6-ios152 ee717b0 (round 6: remote video surface mounted under the avatar until the first frame — fixes no remote video on iPhone since b149; native marimba ringback; join chime). Codemagic build 6b0d79904f0133635c68ed7f (Xcode 26.6, XCTest 135/0, simulator launch smoke pass, AdHoc 3). Physical-device calls not yet run. */
-/** (was current) iOS151: signed ad-hoc 0.4.0 (build 151) from openlounge-ios ol-round6-middle-link 430ae15 (no minimize chevron / green in-call bar). Codemagic build 6b0d06adc8b3a85d7402aa0d (Xcode 26.6 / iphoneos26.5, XCTest 132/0, simulator launch smoke iOS 26.5 pass, AdHoc 3). Physical-device calls not yet run. */
-/** (was current) iOS150: signed ad-hoc 0.4.0 (build 150) from openlounge-ios ol-round6-caller-banner 09bc728. Codemagic build 6b0ce2988eeb8caf6f0e4503 (XCTest 132/0, smoke pass, AdHoc 3). */
-/** (was current) iOS149: signed ad-hoc 0.4.0 (build 149) from openlounge-ios ol-round4 1cd9fe7. Codemagic build 6b0c90c863d392de6447cc2e. */
-export const IOS_RELEASE = {
   version: "0.4.0",
   build: 152,
   bundleId: "com.donnydey.openlounge",
   file: "/downloads/openlounge-ios-0.4.0-b152.ipa",
   size: "10.2 MB",
   sha256: "89bdd8e187c577187c270d9637d47dbcca9b6fc702f2ef9790d36c3961850fd1",
+} as const;
+/** iOS153: signed ad-hoc 0.4.0 (build 153) from openlounge-ios ol-round6-ios152 6f7ab93 (152 + one first-frame stage rule; floating MiniCallWindow minimize; instant End, no end card; peer left / dropped waiting state with dimmed avatar and stopped timer). Codemagic build 6b0dcbf35afb1af92989d3a0 (Xcode 26.6, XCTest 136/0, simulator launch smoke iOS 26.5 pass, AdHoc 3, 23 devices). Physical-device calls not yet run. */
+/** (was current) iOS152: signed ad-hoc 0.4.0 (build 152) from openlounge-ios ol-round6-ios152 ee717b0 (round 6: remote video surface mounted under the avatar until the first frame — fixes no remote video on iPhone since b149; native marimba ringback; join chime). Codemagic build 6b0d79904f0133635c68ed7f (Xcode 26.6, XCTest 135/0, simulator launch smoke pass, AdHoc 3). Physical-device calls not yet run. */
+/** (was current) iOS151: signed ad-hoc 0.4.0 (build 151) from openlounge-ios ol-round6-middle-link 430ae15 (no minimize chevron / green in-call bar). Codemagic build 6b0d06adc8b3a85d7402aa0d (Xcode 26.6 / iphoneos26.5, XCTest 132/0, simulator launch smoke iOS 26.5 pass, AdHoc 3). Physical-device calls not yet run. */
+/** (was current) iOS150: signed ad-hoc 0.4.0 (build 150) from openlounge-ios ol-round6-caller-banner 09bc728. Codemagic build 6b0ce2988eeb8caf6f0e4503 (XCTest 132/0, smoke pass, AdHoc 3). */
+/** (was current) iOS149: signed ad-hoc 0.4.0 (build 149) from openlounge-ios ol-round4 1cd9fe7. Codemagic build 6b0c90c863d392de6447cc2e. */
+export const IOS_RELEASE = {
+  version: "0.4.0",
+  build: 153,
+  bundleId: "com.donnydey.openlounge",
+  file: "/downloads/openlounge-ios-0.4.0-b153.ipa",
+  size: "10.2 MB",
+  sha256: "c003e87b16ca39a9d3e9ab1936e032af4a246a82a40c7a5d370f8430010f466b",
   qualifier: "test",
 } as const;
 
