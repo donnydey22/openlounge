@@ -1355,6 +1355,12 @@ export class CallEngine {
     if (!d || d.callId !== this.s.call?.id || d.userId === this.meId) return;
     this.netLog(d.online ? "peer-online" : "peer-offline");
     postNative({ type: "call:peer", callId: d.callId, online: d.online, left: d.left === true });
+    // The invitee joined the room (Accept is a link join; the server sends call:peer, not an outcome frame, to the inviter).
+    if (d.online && this.ringOut?.callId === d.callId && this.ringOut.invitationId) {
+      const inv = this.ringOut.invitationId;
+      this.ringOut = null;
+      this.postRingOut(d.callId, inv, "accepted");
+    }
     if (this.peerOfflineTimer) clearTimeout(this.peerOfflineTimer);
     this.peerOfflineTimer = null;
     if (d.online) {
