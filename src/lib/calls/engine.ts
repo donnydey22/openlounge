@@ -203,7 +203,8 @@ export class CallEngine {
   private routeUserPick = false;
   private routeNoticeTimer: ReturnType<typeof setTimeout> | null = null;
   private stopWebRouteWatch: (() => void) | null = null;
-  private lastPeer: { id: string; video: boolean } | null = null;
+  /** "Call again" after this tap's header ring ended unanswered / declined rings again through the link door. */
+  private retryRings = false;
   /** when the FSM entered Connecting (hang-up gate escape clock); null outside Connecting */
   private connectingSince: number | null = null;
   private keyframes: KeyframeOnJoin | null = null;
@@ -292,27 +293,6 @@ export class CallEngine {
     return !r.ok && /not connected|not signed in|no connection/i.test(r.error ?? "");
   }
   static START_WAIT_MS = 8_000;
-  /** call:start, retried while the connection is (re)establishing — a tap right after page load / resume isn't lost.
-   *  Safe to repeat: the server hands back the same call for the same pair. Times out to "Couldn't start the call". */
-  private async startWhenConnected(peerId: string, video: boolean): Promise<{ ok: boolean; call?: CallInfo; media?: CallMedia | null; error?: string; reason?: string; ringFailed?: boolean }> {
-    const until = Date.now() + CallEngine.START_WAIT_MS;
-    let attempt = 0;
-    for (;;) {
-      let r: { ok: boolean; call?: CallInfo; media?: CallMedia | null; error?: string; reason?: string; ringFailed?: boolean } | null = null;
-      try {
-        r = await this.req("call:start", { peerId, video, platform: nativePlatform() ?? "web" }, Math.max(1_000, Math.min(10_000, until - Date.now())));
-      } catch {
-        r = null;
-      }
-      if (r && !CallEngine.isNotReady(r)) return r;
-      // no reply at all (not open / dropped / timed out) is always retryable until the deadline
-      if (!this.busy || this.s.ui !== "outgoing") return { ok: false, reason: "cancelled" };
-      if (Date.now() >= until) return { ok: false, error: "Couldn't start the call" };
-      this.netLog("start-retry", { attempt: ++attempt });
-      await new Promise((res) => setTimeout(res, Math.min(250 * attempt, 1_000)));
-    }
-  }
-
   private req<T = Record<string, unknown>>(ev: string, data: unknown, ms = 10_000): Promise<T> {
     if (!this.socket) return Promise.reject(new Error("Not connected"));
     return this.socket.request<T>(ev, data && typeof data === "object" ? {...data, protocol:nativePlatform() && !nativeCallingProtocolAvailable() ? "upgrade_required" : "ol-rc-v1"} : data, ms);
@@ -574,6 +554,7 @@ export class CallEngine {
     unlockAudio();
     this.clearEnd();
     if (!opts.ring) this.ringbackUntil = 0; // a header ring keeps the window its tap opened
+    this.retryRings = false;
     this.clearLinkRetry();
     this.linkRetryAttempt = 0;
     this.keyframes?.stop();
@@ -604,94 +585,9 @@ export class CallEngine {
   }
 
   // ---------- outgoing ----------
-  async start(peer: { id: string; name: string; color: string; photoUrl: string | null; username?: string }, _video: boolean) {
-    // One ringing door (t6093u): every ring is a video ring into the same always-alive audio + video room.
-    const video = true;
-    // Glare, other order: their call reached us first. Tapping Call on the same person answers it.
-    if (this.s.ui === "incoming" && this.s.call?.callerId === peer.id) {
-      await this.accept(video || this.s.call.video);
-      return { ok: true };
-    }
-    if (this.busy) return { ok: false, error: "You're already in a call" };
-    unlockAudio();
-    buzz("light");
-    this.clearEnd();
-    this.lastPeer = { id: peer.id, video };
-    this.watchNativeAudio(); // native audio-session events must be heard while ringing (network watch stays connect-time)
-    const now = Date.now();
-    const optimistic: CallInfo = {
-      id: "",
-      callerId: this.meId ?? "",
-      calleeId: peer.id,
-      video,
-      phase: "calling",
-      createdAt: now,
-      answeredAt: null,
-      endedAt: null,
-      outcome: null,
-      expiresAt: now + 30_000, // server CALL_RING_TIMEOUT_MS (30 s) until call:state arrives
-      caller: { id: this.meId ?? "", name: "You", color: "#10B981", photoUrl: null },
-      callee: { id: peer.id, name: peer.name, color: peer.color, photoUrl: peer.photoUrl, username: peer.username },
-    };
-    this.set({ ...initial(), call: optimistic, role: "caller", ui: "outgoing", camOn: video, v: this.s.v + 1 });
-    // ringback from the tap (audio and video alike) until connect / end — not only after the callee's device acks
-    this.ringbackUntil = 0; // a new attempt
-    this.ringback(video, ringUntil(optimistic));
-    // Native app: the app owns media and joins its leg now, while the callee rings (Donny t6081u item 3: iOS like
-    // Android: no deferral to the answer; ringback stays the page's local tone, callee CallKit audio stays post-answer).
-    // Browser: mic (and camera) permission prompt happens now, inside the tap, in parallel with the server round trip.
-    this.deferNativeConnect = false;
-    if (!useNativeMedia() && video) void this.ensureCamPreview().then(() => this.s.ui === "outgoing" && rearmRing());
-    let r: { ok: boolean; call?: CallInfo; media?: CallMedia | null; error?: string; reason?: string; ringFailed?: boolean };
-    r = await this.startWhenConnected(peer.id, video);
-    if (r.reason === "cancelled") return; // hung up while the connection was coming back
-    if (!r.ok || !r.call) {
-      if (r.reason === "busy") {
-        playBusy();
-        this.endWith(r.call ?? optimistic, `${peer.name.split(" ")[0]} is on another call`, true);
-      } else {
-        this.teardownMedia();
-        this.set({ ...initial(), error: r.error ?? "Couldn't start the call", v: this.s.v + 1 });
-      }
-      return { ok: false, error: r.error };
-    }
-    if(r.ringFailed){
-      this.ringStop("ring-failed");stopTones();this.teardownMedia();
-      this.endWith(r.call,r.error??"Couldn't ring the other person",false);
-      return {ok:false,error:r.error??"Couldn't ring the other person"};
-    }
-    if (this.s.ui !== "outgoing") return { ok: true }; // hung up while the request was in flight
-    // Glare: both people tapped Call at once. The server hands back the OTHER person's ringing call (we are its
-    // callee) — answer it instead of ringing back forever on a call nobody on this side can accept.
-    if (this.meId && r.call.callerId !== this.meId && r.call.calleeId === this.meId && r.call.phase !== "ended") {
-      this.ringStop("glare");
-      stopTones();
-      this.media = r.media ?? this.media;
-      if (r.call.phase === "active") {
-        this.acceptedHere = true;
-        rememberAccepted(r.call.id);
-        this.set({ call: r.call, role: "callee", ui: "connecting" });
-        void this.connect(true);
-      } else {
-        this.set({ call: r.call, role: "callee", ui: "incoming" });
-        await this.accept(video);
-      }
-      return { ok: true };
-    }
-    if (ringing() !== "outgoing") this.ringback(video, ringUntil(r.call));
-    this.diag("ring-start", { tone: "ringback" });
-    this.media = r.media ?? null;
-    this.set({ call: r.call });
-    if (!this.media) {
-      this.set({ error: "Calls aren't available right now" });
-      void this.hangup();
-      return { ok: false };
-    }
-    postNative({ type: "call:outgoing", callId: r.call.id, name: peer.name, video, nativeMedia: useNativeMedia() });
-    this.diag("call-start", { video, app: appVersionFromUa() });
-    if (!this.deferNativeConnect) void this.connect(false);
-    return { ok: true };
-  }
+  // Donny t6332u: the pre-seeded link room is the only door. The page's separate ring-first call path (start():
+  // call:start, ui "outgoing", call:outgoing to the app's legacy Calling screen) was removed; the DM header rings
+  // through openPeerLink(peer, true) into the same always-alive room as ➕ and shared links.
 
   // ---------- incoming ----------
   private onIncoming = (d: { call: CallInfo; media: CallMedia | null }) => {
@@ -794,6 +690,8 @@ export class CallEngine {
     const ui = this.s.ui;
     if (ui === "active" || ui === "outgoing") return true;
     if (this.ringOut) return true; // the caller banner's End always cancels a ring that is still unanswered
+    // t6332u: in the pre-seeded link room Leave always works (the server only releases this occupant; the room lives on).
+    if (this.s.call?.link) return true;
     if (ui === "connecting") return this.connectingSince !== null && at - this.connectingSince >= CONNECTING_ESCAPE_MS;
     return false;
   }
@@ -830,7 +728,10 @@ export class CallEngine {
     // Caller ringback (t6318u) while the banner rings; every outcome stops it. Android plays it natively from this same
     // message (window.__olNativeRingback -> startRing records only); iOS / web play the page tone.
     if (state === "ringing") {
-      if (ringing() !== "outgoing" && this.s.call?.id === callId && this.busy) this.ringback(true, Date.now() + CallEngine.RING_OUT_RINGBACK_MS);
+      if (ringing() !== "outgoing" && this.s.call?.id === callId && this.busy) {
+        this.ringback(true, Date.now() + CallEngine.RING_OUT_RINGBACK_MS);
+        this.diag("ring-start", { tone: "ringback" });
+      }
     } else if (ringing() === "outgoing") stopTones();
   }
   /** Server ring timeout (30 s) + slack: the outcome frame (missed) normally stops it first. */
@@ -881,6 +782,7 @@ export class CallEngine {
     playBusy();
     const name = (cur.callee?.id === this.meId ? cur.caller?.name : cur.callee?.name)?.split(" ")[0] || "They";
     this.endWith(cur, outcome === "missed" ? "No answer" : `${name} declined`, true);
+    this.retryRings = true;
   }
 
   /** When the current attempt's outgoing ring window (ringUntil) runs out; 0 = no ringback this attempt. */
@@ -1033,9 +935,12 @@ export class CallEngine {
     const c = this.s.call;
     if (!c) return;
     const peer = c.callerId === this.meId ? c.callee : c.caller;
+    const ring = this.retryRings;
+    this.retryRings = false;
     this.dismiss();
-    if (c.link) void this.joinLink(c);
-    else void this.start(peer, this.lastPeer?.video ?? c.video);
+    // One door (t6332u): a re-ring resolves the pair's current room and rings from it; anything else rejoins the room.
+    if (ring && peer?.id) void this.openPeerLink(peer.id, true);
+    else void this.joinLink(c);
   }
 
   private onVideo = (d: { callId: string; from: string; on: boolean }) => {

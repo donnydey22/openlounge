@@ -23,10 +23,8 @@ test("native wrappers never hang up from pagehide (unlock reload dropped answere
   assert.ok(handler.indexOf("__olNativeCalls") < handler.indexOf('"call:hangup"'));
 });
 
-test("glare: a start() that returns the peer's ringing call answers it", () => {
-  const src = readFileSync(new URL("../../src/lib/calls/engine.ts", import.meta.url), "utf8");
-  assert.match(src, /r\.call\.callerId !== this\.meId && r\.call\.calleeId === this\.meId[\s\S]{0,600}await this\.accept\(video\)/);
-});
+// "glare: a start() that returns the peer's ringing call answers it" removed with the ring-first start() (Donny t6332u):
+// both taps resolve the same durable pair room, so there is no second call to answer.
 
 test("resume retries when call:current acks ok:false (socket not authed yet after a WebView reload)", async () => {
   const { readFileSync } = await import("node:fs");

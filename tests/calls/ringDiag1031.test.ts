@@ -8,7 +8,7 @@ test("ring-start for ringtone and ringback", () => {
   assert.match(e, /this\.diag\("ring-start", \{ tone: "ringback" \}\)/);
 });
 test("ring-stop reasons", () => {
-  for (const r of ["accept", "decline", "answered-elsewhere", "glare"]) assert.ok(e.includes(`this.ringStop("${r}")`), r);
+  for (const r of ["accept", "decline", "answered-elsewhere"]  /* "glare" left with the removed ring-first start() (t6332u) */) assert.ok(e.includes(`this.ringStop("${r}")`), r);
   assert.match(e, /this\.ringStop\(outcome === "cancelled" \|\| outcome === "missed" \? "cancel" : "end"\)/);
 });
 test("accept posts call:answering before media; failed end carries reason", () => {
