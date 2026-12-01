@@ -742,7 +742,7 @@ export class CallEngine {
     if (on && this.s.ui !== "connecting" && this.s.ui !== "active") return;
     if (this.s.minimized === on && this.s.miniNative === (on && native)) return;
     this.diag("minimize", { on, native });
-    this.netLog(on ? "call-minimized" : "call-restored", { native });
+    this.netLog(on ? "mini-window-on" : "mini-window-off", { native });
     this.set({ minimized: on, miniNative: on && native });
   }
 
