@@ -2,11 +2,19 @@
 
 // Call service message in a DM (Telegram style): "Outgoing call · 3:12", "Missed call", "Declined call"…
 // with the time and a call-back button.
-import { ArrowDownLeft, ArrowUpRight, Phone, Video } from "lucide-react";
+import { ArrowDownLeft, ArrowUpRight, Phone, Share2, Video } from "lucide-react";
 import type { CallMeta } from "@/lib/types";
 import { Avatar } from "@/components/Avatar";
 import { cn } from "@/lib/utils";
 import { fmt } from "@/lib/calls/engine";
+import { copyText, shareLink } from "@/lib/native";
+
+/** Round 7 (Donny t6357u): a posted unique room (middle ➕, openlounge.app/r/abc-defg-hij) shows its link on the card. */
+export function postedRoomLink(meta: Pick<CallMeta, "url" | "outcome" | "roomRevoked">): string | null {
+  if (!meta.url || meta.roomRevoked || meta.outcome !== "pending") return null;
+  const m = /^https:\/\/[^/]+(\/r\/[a-z]{3}-[a-z]{4}-[a-z]{3})$/.exec(meta.url);
+  return m ? `openlounge.app${m[1]}` : null;
+}
 
 export function callLabel(meta: CallMeta, mine: boolean): { title: string; detail: string | null; missed: boolean; outgoing: boolean } {
   const d = meta.durationSec ? fmt(meta.durationSec) : null;
@@ -58,6 +66,7 @@ export function CallMessageRow({
 }) {
   const l = callLabel(meta, mine);
   const Arrow = l.outgoing ? ArrowUpRight : ArrowDownLeft;
+  const link = postedRoomLink(meta);
   return (
     <div data-testid="dm-msg" data-mine={mine ? "1" : "0"} data-kind="call">
       {sep && (
@@ -80,7 +89,19 @@ export function CallMessageRow({
               {l.detail && <span>· {l.detail}</span>}
               {meta.video && <span>· video</span>}
             </div>
+            {link && <div className={cn("truncate text-[12px] font-medium", mine ? "opacity-90" : "text-emerald-300")} data-testid="call-msg-link">{link}</div>}
           </button>
+          {link && meta.url && (
+            <button
+              type="button"
+              onClick={() => { const u = meta.url!; void copyText(u).then(() => shareLink("Join my Open Lounge call", u)); }}
+              aria-label="Copy and share call link"
+              data-testid="call-msg-share"
+              className={cn("grid h-10 w-10 shrink-0 place-items-center rounded-full transition active:scale-90", mine ? "bg-white/20 hover:bg-white/30" : "bg-white/10 hover:bg-white/15")}
+            >
+              <Share2 className="h-5 w-5" />
+            </button>
+          )}
           <button
             type="button"
             disabled={disabled || meta.roomRevoked}

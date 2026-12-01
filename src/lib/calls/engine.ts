@@ -37,6 +37,8 @@ export interface CallSnapshot {
   role: "caller" | "callee" | null;
   ui: CallUi | null;
   minimized: boolean;
+  /** Round 7 (t6357u): the app's native call layer owns the floating window (iPhone); the page only steps aside. */
+  miniNative: boolean;
   muted: boolean;
   camOn: boolean;
   facing: "user" | "environment";
@@ -93,6 +95,7 @@ const initial = (): CallSnapshot => ({
   role: null,
   ui: null,
   minimized: false,
+  miniNative: false,
   muted: false,
   camOn: false,
   facing: "user",
@@ -211,9 +214,16 @@ export class CallEngine {
   /** when the FSM entered Connecting (hang-up gate escape clock); null outside Connecting */
   private keyframes: KeyframeOnJoin | null = null;
   private linkRetryAttempt = 0;
+  /** Round 7 (t6357u): this call's own media was up once, so a link retry is a rejoin ("Reconnecting…", never waiting words). */
+  private linkHadMedia = false;
   private linkRetryTimer: ReturnType<typeof setTimeout> | null = null;
   private linkRetrying = false;
   static LINK_RETRY_DELAYS_MS = [300, 1000, 2000] as const;
+  /** Native connect failures a link room retries: socket closes, and the server refusing a join while it still holds
+   *  this user's previous leg (server-error / slot taken / call full). Permission and audio failures are final. */
+  static retryableNativeFailure(reason: string): boolean {
+    return /ws-(closed|failure)(-before-media)?|server-error|slot[ -]taken|call[ -]?full|connect-timeout/i.test(reason);
+  }
 
   // ---------- store plumbing ----------
   subscribe = (l: () => void) => {
@@ -559,6 +569,7 @@ export class CallEngine {
     this.retryRings = false;
     this.clearLinkRetry();
     this.linkRetryAttempt = 0;
+    this.linkHadMedia = false;
     this.keyframes?.stop();
     const role = c.callerId === this.meId ? "caller" : "callee";
     this.set({ ...initial(), call: c, role, ui: "connecting", muted: !!opts.muted, camOn: opts.camOn ?? true, v: this.s.v + 1 });
@@ -727,11 +738,12 @@ export class CallEngine {
 
   /** Donny t6349u: minimize the room into the floating mini window (media keeps flowing: display only, no media call).
    *  Only a live room (connecting / active) minimizes; tapping the mini window restores. Not the deleted green bar. */
-  minimize(on: boolean) {
+  minimize(on: boolean, native = false) {
     if (on && this.s.ui !== "connecting" && this.s.ui !== "active") return;
-    if (this.s.minimized === on) return;
-    this.diag("minimize", { on });
-    this.set({ minimized: on });
+    if (this.s.minimized === on && this.s.miniNative === (on && native)) return;
+    this.diag("minimize", { on, native });
+    this.netLog(on ? "call-minimized" : "call-restored", { native });
+    this.set({ minimized: on, miniNative: on && native });
   }
 
   async hangup(source: HangupSource = "failure") {
@@ -945,7 +957,7 @@ export class CallEngine {
     // no "ended" event, so frameHold would otherwise paint one black frame before its watchdog notices)
     if (endedVideo) for (const el of [...this.videoEls.remote, ...this.videoEls.local]) try { el.dispatchEvent(new Event(CALL_FREEZE_EVENT)); } catch { /* non-DOM */ }
     this.teardownMedia();
-    this.set({ call: { ...call, phase: "ended" }, ui: "ended", endedText: text, canRetry, endedVideo, minimized: false, reconnecting: false });
+    this.set({ call: { ...call, phase: "ended" }, ui: "ended", endedText: text, canRetry, endedVideo, minimized: false, miniNative: false, reconnecting: false });
     this.endTimer = setTimeout(() => this.set({ ...initial(), v: this.s.v + 1 }), canRetry ? 6000 : endedVideo ? ENDED_VIDEO_LINGER_MS : ENDED_LINGER_MS);
   }
   private clearEnd() {
@@ -1051,7 +1063,16 @@ export class CallEngine {
         if (this.native !== session) return;
         if (st === "connected") {
           this.nativeConnected = true;
+          this.linkRetryAttempt = 0; // a rejoin that landed gets the full retry budget for the next drop
+          this.linkHadMedia = true;
           this.onConnected(answer);
+        } else if (st === "failed" && call.link && this.nativeConnected) {
+          // Round 7 NET-RJ (t6357u): the app's own leg died mid-call (app suspended / network cut). Rejoin the same room
+          // (the server now replaces the dead leg of the same user) instead of sitting on a dead session.
+          this.netLog("native-media-failed-rejoin", {});
+          this.nativeConnected = false;
+          this.linkRetryAttempt = 0;
+          this.scheduleLinkRetry(call.id);
         } else this.set({ reconnecting: true });
       },
       onRemoteVideo: (on) => { if (this.native === session) this.set({ remoteCam: on, peerPresent: true, peerLeft: false, ...(on && !this.s.remoteCam ? { remoteFrame: false } : {}), videoInvite: on && !this.s.camOn }); },
@@ -1071,13 +1092,17 @@ export class CallEngine {
       if (this.native !== session || !this.busy) return null;
       if (this.s.muted) void session.setMuted(true);
       this.nativeConnected = true;
+      this.linkRetryAttempt = 0;
+      this.linkHadMedia = true;
       this.startTelemetry(() => session.stats());
       this.onConnected(answer);
     } catch (e) {
       if (this.native === session && this.busy) {
         const reason = String((e as Error)?.message ?? e);
         this.netLog("native-connect-failed", { reason: reason.slice(0, 160) });
-        if (call.link && /ws-(closed|failure)(-before-media)?/i.test(reason)) {
+        // Round 7 (t6357u): a re-ring / rejoin refused while the server still held this user's dead leg came back as
+        // server-error / slot taken; that is retryable for a link room (bounded by LINK_RETRY_DELAYS_MS), not a hang-up.
+        if (call.link && CallEngine.retryableNativeFailure(reason)) {
           this.scheduleLinkRetry(call.id);
           return null;
         }
@@ -1156,6 +1181,7 @@ export class CallEngine {
         if (p === "recovering") this.set({ reconnecting: true });
         if (p === "media-running") {
           this.linkRetryAttempt = 0;
+          this.linkHadMedia = true;
           this.onConnected(answer);
           this.keyframes?.update(true, this.s.peerPresent);
         }
@@ -1221,7 +1247,8 @@ export class CallEngine {
     }
     if (this.linkRetryTimer || this.linkRetrying) return;
     const delay = CallEngine.LINK_RETRY_DELAYS_MS[this.linkRetryAttempt++];
-    this.set({ ui: "connecting", reconnecting: false });
+    // A rejoin after media was up reads "Reconnecting…" (Daily style), never a first-join state.
+    this.set({ ui: "connecting", reconnecting: this.linkHadMedia });
     this.linkRetryTimer = setTimeout(() => {
       this.linkRetryTimer = null;
       void this.retryLinkMedia(callId);
@@ -1247,7 +1274,7 @@ export class CallEngine {
       if (!r.ok || !r.call || !r.media) return;
       this.dropMedia();
       this.media = r.media;
-      this.set({ call: r.call, ui: "connecting", reconnecting: false, error: null });
+      this.set({ call: r.call, ui: "connecting", reconnecting: this.linkHadMedia, error: null });
       void this.connect(true);
       failed = false; // a subsequent early-close callback owns the next attempt
     } catch {
@@ -1520,6 +1547,7 @@ export class CallEngine {
     this.clearRingConnectHold();
     this.clearLinkRetry();
     this.linkRetryAttempt = 0;
+    this.linkHadMedia = false;
     this.dropMedia();
     this.stopWebRouteWatch?.();
     this.webSinkId = "";

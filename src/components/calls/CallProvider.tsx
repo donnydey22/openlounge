@@ -100,11 +100,11 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
 
   // Native wrappers (CallKit / Android call notification, NATIVE_SPEC.md §5) drive the call from outside the page:
   //   window.dispatchEvent(new CustomEvent("openlounge:native-call", { detail: { type: "call:hangup" } }))
-  // types: call:hangup | call:accept | call:decline | call:mute {muted} | call:retry. CustomEvents can only come from code running in
+  // types: call:hangup | call:accept | call:decline | call:mute {muted} | call:retry | call:minimize {on}. CustomEvents can only come from code running in
   // this page (the wrapper's injectJavaScript), never from other origins/iframes.
   useEffect(() => {
     const onNative = (e: Event) => {
-      const d = (e as CustomEvent<{ type?: string; muted?: boolean }>).detail;
+      const d = (e as CustomEvent<{ type?: string; muted?: boolean; on?: boolean }>).detail;
       const e_ = callEngine;
       if (!d || !e_) return;
       const st = e_.snapshot();
@@ -113,6 +113,9 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
       else if (d.type === "call:decline" && st.ui === "incoming") void e_.decline();
       else if (d.type === "call:mute" && typeof d.muted === "boolean" && d.muted !== st.muted) void e_.toggleMute();
       else if (d.type === "call:retry" && st.call && st.ui === "ended") e_.retry(); // native Failed screen: Call again
+      // Round 7 (t6357u): native minimize — the page drops its full-screen transparent stage so the real app shows
+      // behind the native floating window (the cause of the 153 black screen); restore brings the stage back.
+      else if (d.type === "call:minimize" && typeof d.on === "boolean") e_.minimize(d.on, true);
     };
     window.addEventListener("openlounge:native-call", onNative);
     // Native Accept on an already-loaded page (CallKit / Android call screen): accept IN PLACE instead of the wrapper

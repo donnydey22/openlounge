@@ -198,6 +198,7 @@ export class Voip {
     if (!this.sender) return 0;
     const tokens = await this.store.tokensFor(userId);
     let sent = 0;
+    const t0 = Date.now();
     await Promise.all(
       tokens.map(async (t) => {
         const r = await this.sender!.send(t, payload, expiresAt);
@@ -208,6 +209,8 @@ export class Voip {
         }
       }),
     );
+    // Round 7 item 5 (Donny t6357u): every VoIP (CallKit) push attempt is in the server log; never the device tokens.
+    this.log("voip push sent", { callId: payload.callId ?? null, userId, devices: tokens.length, ok: sent, ms: Date.now() - t0 });
     return sent;
   }
 }

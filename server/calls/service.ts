@@ -1204,6 +1204,8 @@ export class CallService {
       const connected=this.d.isConnected(u)&&!silent;c.goneSince.set(u,gone);
       if(((!connected&&first)||elapsed>=CALL_DETACHED_NOTICE_MS)&&!c.detachedNotified?.has(u)){
         (c.detachedNotified??=new Set()).add(u);
+        // Round 7 item 5 (t6357u): the link-room offline notice is logged like the 1:1 one (it never was on 153 day)
+        this.d.log?.("call peer offline",{callId:c.id,userId:u,link:true,detached:connected,silent:!!silent,elapsedMs:elapsed,...(this.d.lastCloseOf?.(u)??{})});
         for(const other of c.link.joined)if(other!==u)this.d.emitUser(other,"call:peer",{callId:c.id,userId:u,online:false,graceMs:CALL_RECONNECT_GRACE_MS,
           ...(connected?{detached:true}:{})});
       }

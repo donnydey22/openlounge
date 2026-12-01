@@ -24,7 +24,10 @@ test("only the header video icon rings; middle ➕ only posts a link card (no jo
   matches(thread, /const callPeer = .*openPairRoom\(true\)/);
   const post = thread.slice(thread.indexOf("const postCallLink"), thread.indexOf("const createCallLink"));
   matches(post, /request<[^>]*>\("call:link", \{ peerId: peer\.id, join: false, post: true \}\)/);
-  misses(post, /openPairRoom|openPeerLink|joinCreatedLink|call:join|copyNativeText|shareLink/);
+  // Round 7 (Donny t6357u): posting copies the unique link it made (and names it in the toast); still never joins,
+  // rings or opens a share sheet by itself (the card's own Copy & Share button does that).
+  misses(post, /openPairRoom|openPeerLink|joinCreatedLink|call:join|shareLink/);
+  matches(post, /copyNativeText\(r\.url\)/);
   matches(thread, /onCall=\{canCall \? postCallLink : undefined\}/);
   matches(engine, /joinCreatedLink\(c: CallInfo, ring = false\)/);
   matches(engine, /"call:join", \{ callId: c\.id, platform: nativePlatform\(\) \?\? "web", ring: opts\.ring === true \}/);

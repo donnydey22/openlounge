@@ -10,7 +10,7 @@ const base = (patch: Partial<CallSnapshot>): CallSnapshot => ({
     createdAt: 0, answeredAt: 1, endedAt: null, outcome: null, expiresAt: 0,
     caller: { id: "a", name: "Alex", color: "#000", photoUrl: null },
     callee: { id: "b", name: "Sam Rivera", color: "#000", photoUrl: null } },
-  role: "caller", ui: "active", minimized: false, muted: false, camOn: true, facing: "user",
+  role: "caller", ui: "active", minimized: false, miniNative: false, muted: false, camOn: true, facing: "user",
   remoteCam: true, remoteMuted: false, speaker: true, speakerSupported: true, route: null, routes: [],
   routeSwitchable: true, routeNotice: null, quality: "excellent", reconnecting: false,
   peerReconnecting: false, peerPresent: false, peerLeft: false, peerDropped: false, remoteFrame: false,

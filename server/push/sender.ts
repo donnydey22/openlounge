@@ -80,6 +80,9 @@ export class FcmSender implements PushSender {
       }),
     );
     const invalidTokens: string[] = [];
+    // Round 7 item 5 (Donny t6357u): every push send is in the server log (type, tag, platforms, sent/failed); never tokens.
+    const plats = tokens.reduce<Record<string, number>>((a, t) => ((a[t.platform] = (a[t.platform] ?? 0) + 1), a), {});
+    console.log("[push] sent", JSON.stringify({ type: msg.type, tag: msg.tag.slice(0, 64), clear: !!msg.clear, devices: plats, ok: res.successCount, failed: res.failureCount }));
     res.responses.forEach((r, i) => {
       if (!r.success && r.error && INVALID.has(r.error.code)) invalidTokens.push(tokens[i].token);
       else if (!r.success) console.warn("[push] send failed:", r.error?.code);

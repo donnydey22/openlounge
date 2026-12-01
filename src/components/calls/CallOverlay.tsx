@@ -522,6 +522,8 @@ export function CallOverlay() {
   if (!s.ui || !s.call) return null;
   if (s.ui === "prejoin") return <LinkJoin s={s} />;
   // Donny t6349u: a minimized live room is the floating mini window (never the deleted t6333u green bar).
+  // Round 7 (t6357u): on iPhone the native layer draws the live floating window; the page renders the app under it.
+  if (s.minimized && s.miniNative && (s.ui === "connecting" || s.ui === "active")) return null;
   if (s.minimized && (s.ui === "connecting" || s.ui === "active")) return <CallMiniWindow s={s} />;
   const p = peerOf(s);
   const ringing = s.ui === "incoming";

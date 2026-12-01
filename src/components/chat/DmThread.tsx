@@ -1500,6 +1500,10 @@ export function DmThread({
       const r = await request<{ url: string; call?: CallInfo }>("call:link", { peerId: peer.id, join: false, post: true });
       if (!r.call?.link || !r.url) throw new Error("link");
       stickToBottom.current = true;
+      // Round 7 (Donny t6357u): the unique link the server just made is copied and named in the toast (153 showed
+      // nothing but the card, and the card never showed the link). The card itself has the link + Copy/Share button.
+      const copied = await copyNativeText(r.url);
+      toast(copied ? `Link posted and copied: ${r.url.replace(/^https:\/\//, "")}` : `Link posted: ${r.url.replace(/^https:\/\//, "")}`);
     } catch {
       toast("Couldn't post the link. Try again.");
     } finally { setCallBusy(false); }
