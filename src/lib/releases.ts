@@ -1,27 +1,28 @@
 // ONE source for the native builds offered on /download: the page labels AND the iOS install manifest
 // (/downloads/openlounge-ios.plist route) both read this, so a version label can never drift from the file.
 /** Android69: signed 0.3.52 (versionCode 69) from ol-phase3-impl 7154964 = 68 + Phase 3 + incoming-call banner + fix2 overlay suppression. Unit tests 108 pass. Physical-device calls not yet run. */
-/** Android74: signed 0.3.57 (versionCode 74) from chk-android ol-round7-android74 2631cac (round 7, Donny t6357u: own-leg rejoin in a call link room reads 'Reconnecting… · m:ss', timer keeps running; 'disconnected · waiting' / 'left · waiting' unchanged). Unit tests 145/0; physical-device calls not yet run. */
+/** Android75: signed 0.3.58 (versionCode 75) from chk-android ol-round7-android75 7d5a2a9 (t6371u: chat composer IME is a Return key — IME_ACTION_NONE + multiline + capSentences — not Send; web ChatComposer/AttachSheet enterkeyhint enter on Android). Unit tests 149/0; physical-device IME not yet run. */
+/** (was current) Android74: signed 0.3.57 (versionCode 74) from chk-android ol-round7-android74 2631cac (round 7, Donny t6357u: own-leg rejoin in a call link room reads 'Reconnecting… · m:ss', timer keeps running; 'disconnected · waiting' / 'left · waiting' unchanged). Unit tests 145/0; physical-device calls not yet run. */
 /** (was current) Android73: signed 0.3.56 (versionCode 73) from chk-android ol-round6-android73 60df735 (round 6: marimba caller ringback as the only ringback, verified page watchdog; join chime in posted rooms; ToneGenerator + call:outgoing ringback deleted; t6349u PiP minimize + instant End; t6350u peer left / dropped waiting state). Unit tests 142/0; physical-device calls not yet run. */
 /** (was current) Android72: signed 0.3.55 (versionCode 72) from chk-android ol-round6-middle-link 9c29826 (no minimize chevron / green in-call bar; middle ➕ posts a link only via the page). Unit tests 133/0; physical-device calls not yet run. */
 /** (was current) Android71: signed 0.3.54 (versionCode 71) from chk-android ol-round6-caller-banner 906cfb9 (caller banner on header video, no "Connecting" text anywhere, native ringback while ringing, banner holds for first remote frame). Unit tests 134/0; physical-device calls not yet run. */
 /** (was current) Android70: signed 0.3.53 (versionCode 70) from chk-android ol-round4 136d0a7 (round 6: Connecting screen removed, in-room UI on every call path). Unit tests 126/126; physical-device calls not yet run. */
 export const ANDROID_RELEASE = {
+  version: "0.3.58",
+  build: 75,
+  file: "/downloads/openlounge-0.3.58-75.apk",
+  size: "42.6 MB",
+  sha256: "8d911974dc8fedd8d44ea3a702c631839333f08f7354094f5ea7a54adc62ac24",
+  qualifier: "test",
+} as const;
+/** Previous Android build offered on /download: 0.3.57 (74) test. Kept as an unlinked rollback file (stays in public/downloads and direct-hosted; restore = swap these two objects).
+ *  73, 72, 71, 70, 69, 68, 67, 66, 65, 64, 63, 62, 61, 60, 59, 58 test-logs, 57, 55, 54 call-integration, 54 call-log (openlounge-0.3.37-54.apk), 53 (0.3.36) and 52 (0.3.35) also stay in public/downloads and direct-hosted. */
+export const ANDROID_FALLBACK = {
   version: "0.3.57",
   build: 74,
   file: "/downloads/openlounge-0.3.57-74.apk",
   size: "42.6 MB",
   sha256: "2e370d71cf9512f3a9d61fe97b73d035cacb8bd7d0e14e560f2eabb45ad9d313",
-  qualifier: "test",
-} as const;
-/** Previous Android build offered on /download: 0.3.56 (73) test. Kept as an unlinked rollback file (stays in public/downloads and direct-hosted; restore = swap these two objects).
- *  72, 71, 70, 69, 68, 67, 66, 65, 64, 63, 62, 61, 60, 59, 58 test-logs, 57, 55, 54 call-integration, 54 call-log (openlounge-0.3.37-54.apk), 53 (0.3.36) and 52 (0.3.35) also stay in public/downloads and direct-hosted. */
-export const ANDROID_FALLBACK = {
-  version: "0.3.56",
-  build: 73,
-  file: "/downloads/openlounge-0.3.56-73.apk",
-  size: "42.6 MB",
-  sha256: "9b189328487cb294a508223737506e0129bc4f6ff9ac2f0619ff9f3ebfeb4c2a",
 } as const;
 export const ANDROID_SIGNER_SHA256 = "62e043661294c5e6c449f01c1cac09b5feadd916e4993dd4bc391af32a04be05";
 
