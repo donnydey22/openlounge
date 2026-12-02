@@ -10,6 +10,8 @@ import { cn } from "@/lib/utils";
 import { VideoFirstFrame } from "./VideoFirstFrame";
 import { ALBUM_MAX, MAX_TTL_SECONDS, TTL_PRESETS, formatBytes, formatDuration } from "@/lib/media/types";
 import { kindForFile, sizeError } from "@/lib/media/outbox";
+import { enterSends } from "@/lib/composer/keys";
+import { detectComposerReturnKey } from "@/lib/composer/platform";
 
 export interface AttachSend {
   files: File[];
@@ -201,6 +203,9 @@ export function AttachPreview({
     return () => cache.forEach((u) => u && URL.revokeObjectURL(u));
   }, []);
 
+  const [returnKey, setReturnKey] = useState(false);
+  useEffect(() => setReturnKey(detectComposerReturnKey()), []);
+
   const send = () => {
     if (!list.length || blocked) return;
     onSend({ files: list, asFile: asFile || !visual, caption: expiring ? "" : caption, ttlSeconds: viewOnce ? 0 : ttl, viewOnce: viewOnce && visual && !asFile && !album, album });
@@ -217,12 +222,19 @@ export function AttachPreview({
             <textarea
               rows={1}
               value={caption}
+              autoCapitalize="sentences"
+              autoCorrect="on"
+              enterKeyHint={returnKey ? "enter" : "send"}
               onChange={(e) => setCaption(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                if (e.key !== "Enter" || e.nativeEvent.isComposing || e.keyCode === 229) return;
+                if (enterSends({ coarse: returnKey, android: returnKey, shift: e.shiftKey, mod: e.ctrlKey || e.metaKey })) {
                   e.preventDefault();
                   send();
+                  return;
                 }
+                if (returnKey && !e.shiftKey) return; // let the textarea insert a newline (no IME send)
+                if (e.shiftKey) return; // desktop Shift+Enter already inserts a newline
               }}
               maxLength={2000}
               placeholder="Add a caption…"

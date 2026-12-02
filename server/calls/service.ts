@@ -99,7 +99,7 @@ export interface CallDeps {
   policy(callerId: string, calleeId: string): { ok: true } | { ok: false; reason: string; error: string };
   /** in a live audio room right now */
   inRoom(userId: string): boolean;
-  /** fresh: the middle ➕ "post a link" action — a new joinable card at the end of the chat (unless the newest message
+  /** fresh: the middle ➕ "post a link" action — a new plain-link message at the end of the chat (unless the newest message
    *  already is this room's card). Otherwise the room's newest card is updated in place. */
   appendCallMessage(meta: CallMeta, calleeId: string, opts?: { fresh?: boolean }): void;
   /** Preferred backend for a NEW call. The selected instance is retained on the call record. */
@@ -692,7 +692,7 @@ export class CallService {
   }
 
   /** Middle ➕ (Donny t6339u/t6341u): EVERY post is a brand-new room with a fresh Meet-style code
-   *  (openlounge.app/r/abc-defg-hij), a fresh joinable card at the end of the DM, and ONE ordinary invite notification
+   *  (openlounge.app/r/abc-defg-hij), a plain full-URL text message at the end of the DM, and ONE ordinary invite notification
    *  to the peer (in-app when visible, push when not). It never joins the poster, rings, or sends VoIP/CallKit.
    *  Stored as a call_links row whose canonical_id is itself: excluded from the one-live-room-per-pair index and from
    *  the pair resolver, so the header ring's canonical room is untouched; loaded on demand by id. */

@@ -62,18 +62,15 @@ test("R7-MIN1 native minimize: page steps aside (no web mini window, no transpar
   assert.match(provider, /nativeFullscreen = s\.nativeVideo && !s\.minimized/);
 });
 
-test("R7-LINK1 a posted unique room card shows its link and a copy/share button; the post copies it", async () => {
-  const { postedRoomLink } = await import("../../src/components/calls/CallMessageRow");
-  assert.equal(postedRoomLink({ url: "https://openlounge.app/r/tau-txqe-gej", outcome: "pending" }), "openlounge.app/r/tau-txqe-gej");
-  assert.equal(postedRoomLink({ url: "https://openlounge.app/r/tau-txqe-gej", outcome: "completed" }), null, "an ended room has no join link");
-  assert.equal(postedRoomLink({ url: "https://openlounge.app/r/tau-txqe-gej", outcome: "pending", roomRevoked: true }), null);
-  assert.equal(postedRoomLink({ url: "https://openlounge.app/call/5b0c7f3e-uuid", outcome: "pending" }), null, "the pair's canonical room card is unchanged");
-  const row = readFileSync(new URL("../../src/components/calls/CallMessageRow.tsx", import.meta.url), "utf8");
-  assert.match(row, /data-testid="call-msg-link"/);
-  assert.match(row, /data-testid="call-msg-share"[\s\S]*|copyText\(u\)\.then\(\(\) => shareLink/);
+test("R7-LINK1 a posted unique room is a plain full URL (no card); posting still copies and never joins", async () => {
+  const { postedCallLinkUrl } = await import("../../src/lib/calls/slug");
+  assert.equal(postedCallLinkUrl("https://openlounge.app/r/tau-txqe-gej"), "https://openlounge.app/r/tau-txqe-gej");
+  assert.equal(postedCallLinkUrl("https://openlounge.app/call/5b0c7f3e-uuid"), null, "the pair's canonical room card is unchanged");
   const dm = readFileSync(new URL("../../src/components/chat/DmThread.tsx", import.meta.url), "utf8");
+  assert.match(dm, /postedCallLinkUrl\(m\.call\.url\)/);
+  assert.doesNotMatch(dm, /postedCallLinkUrl\(m\.call\.url\)[\s\S]{0,200}CallMessageRow/, "unique rooms must not use the call card");
   const post = dm.slice(dm.indexOf("const postCallLink"), dm.indexOf("const createCallLink"));
   assert.match(post, /copyNativeText\(r\.url\)/);
-  assert.match(post, /Link posted/);
   assert.doesNotMatch(post, /openFromLink|joinLink|accept\(/, "posting still never joins");
 });
+

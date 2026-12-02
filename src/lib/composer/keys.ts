@@ -1,5 +1,6 @@
 // Composer keyboard behaviour (pure, unit-tested): Grok-style multi-line editing.
 //  - Phones / tablets (coarse pointer, no hardware keyboard signal): Return inserts a newline; the send button sends.
+//  - Android (app or mobile browser): always Return = newline, even if (any-pointer: fine) is set; send/mic button sends.
 //  - Desktop: Enter sends, Shift+Enter newline (Ctrl/Cmd+Enter also sends).
 //  - A newline keeps the current line's indentation and continues "- " / "* " / "• " / "1. " / "> " lists;
 //    Return on an empty list item ends the list.
@@ -13,10 +14,18 @@ export interface Edit {
   end: number;
 }
 
-export function enterSends(opts: { coarse: boolean; shift: boolean; mod: boolean }): boolean {
+export function enterSends(opts: { coarse: boolean; shift: boolean; mod: boolean; android?: boolean }): boolean {
   if (opts.mod) return true;
   if (opts.shift) return false;
+  // Android (app or mobile browser) always inserts a newline; the send/mic button sends.
+  // iOS / other phones use coarse; desktop-web stays Enter-to-send.
+  if (opts.android) return false;
   return !opts.coarse;
+}
+
+/** Return/Enter should insert a newline (and the IME should show a Return key, not Send). */
+export function composerReturnKey(opts: { coarse: boolean; android: boolean }): boolean {
+  return opts.android || opts.coarse;
 }
 
 const LIST_RE = /^(\s*)((?:[-*•]|\d{1,3}[.)]|>)\s+)?/;

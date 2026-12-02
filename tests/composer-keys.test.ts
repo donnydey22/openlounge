@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { enterSends, newline, tabIndents, indentLines } from "../src/lib/composer/keys";
+import { enterSends, composerReturnKey, newline, tabIndents, indentLines } from "../src/lib/composer/keys";
 test("Enter: desktop sends, phones newline, Shift newline, Ctrl/Cmd sends", () => {
   assert.equal(enterSends({ coarse: false, shift: false, mod: false }), true);
   assert.equal(enterSends({ coarse: true, shift: false, mod: false }), false);
@@ -29,4 +29,15 @@ test("indent / outdent selected lines", () => {
   assert.deepEqual(indentLines("  a\n  b", 0, 7, true), { text: "a\nb", start: 0, end: 3 });
   assert.deepEqual(indentLines("a\nb", 3, 3, false), { text: "a\n  b", start: 5, end: 5 });
   assert.deepEqual(indentLines("x", 0, 0, true), { text: "x", start: 0, end: 0 });
+});
+
+test("Android Enter inserts a newline even when the pointer is not coarse; desktop-web unchanged", () => {
+  assert.equal(enterSends({ coarse: false, android: true, shift: false, mod: false }), false);
+  assert.equal(enterSends({ coarse: false, android: true, shift: true, mod: false }), false);
+  assert.equal(enterSends({ coarse: false, android: true, shift: false, mod: true }), true);
+  assert.equal(enterSends({ coarse: false, android: false, shift: false, mod: false }), true, "desktop-web Enter still sends");
+  assert.equal(enterSends({ coarse: true, android: false, shift: false, mod: false }), false, "iOS / coarse phones still newline");
+  assert.equal(composerReturnKey({ coarse: false, android: true }), true);
+  assert.equal(composerReturnKey({ coarse: true, android: false }), true);
+  assert.equal(composerReturnKey({ coarse: false, android: false }), false);
 });

@@ -40,6 +40,7 @@ import { roomIdsInText } from "@/lib/roomLinks";
 import { RoomCardRow, RoomLinkCards } from "../rooms/RoomJoinCard";
 import { DmRoomActions } from "../rooms/DmRoomActions";
 import { CallMessageRow } from "../calls/CallMessageRow";
+import { postedCallLinkUrl } from "@/lib/calls/slug";
 import { callEngine } from "@/lib/calls/engine";
 import { copyText as copyNativeText, shareLink } from "@/lib/native";
 import type { CallInfo } from "@/lib/types";
@@ -1462,9 +1463,9 @@ export function DmThread({
     for (let i = (messages?.length ?? 0) - 1; i >= 0; i--) if (messages![i].kind === "dropin" && messages![i].roomId) return messages![i].roomId!;
     return null;
   }, [messages]);
-  // Header video icon = the only ring (it joins the room and rings). Middle ➕ "Post a call link" only posts a joinable
-  // card in the chat (Donny t6333u-t6335u: no join, no ring, no push, no call screen). Bottom Create Link = copy/share.
-  // Tapping a card (either side) joins the always-live room.
+  // Header video icon = the only ring (it joins the room and rings). Middle ➕ "Post a call link" mints a unique room
+  // and posts a plain https://openlounge.app/r/<slug> text message (Donny t6366u: no card, no join/share/video buttons;
+  // t6333u-t6335u: no join, no ring, no VoIP/CallKit at post time). Bottom Create Link = copy/share. Tapping the link joins.
   const canCall = !!peer && !isGroup && !peer.isBot && !peer.deleted && !iBlocked && !hiddenPeer;
   const roomFlow = useRef<Promise<boolean> | null>(null);
   const resolvedRoomUrl = useRef<string | null>(null);
@@ -1495,8 +1496,9 @@ export function DmThread({
     setCallBusy(true);
     try {
       // Round 6 A (Donny t6339u): every tap mints a NEW unique room (https://openlounge.app/r/abc-defg-hij) and posts
-      // ONE fresh joinable card at the end of the chat; the server alerts the other member once (in-app / push, never a
-      // ring). Nothing joins, rings or opens a call screen here. The pair's ring room is untouched.
+      // ONE fresh unique room and a plain https://openlounge.app/r/<slug> message at the end of the chat (t6366u);
+      // the server alerts the other member once (in-app / push, never a ring). Nothing joins, rings or opens a call
+      // screen here. The pair's ring room is untouched.
       const r = await request<{ url: string; call?: CallInfo }>("call:link", { peerId: peer.id, join: false, post: true });
       if (!r.call?.link || !r.url) throw new Error("link");
       stickToBottom.current = true;
@@ -1789,7 +1791,42 @@ export function DmThread({
               {visibleRows.map(({ m, sep, newDay, first, last }, vi) => { const i = vi + rowOffset; return (
                 <div key={keyOf(m)} data-vrow={keyOf(m)} className="shrink-0 [display:flow-root]">
                 <ReplyGesture key={keyOf(m)} messageId={m.id} onReply={() => beginReply(m)} disabled={!!m.state || !!selected} testId="replyable-message">
-                {m.kind === "call" && m.call ? (
+                {m.kind === "call" && m.call && postedCallLinkUrl(m.call.url) ? (
+                // t6366u: middle-➕ unique rooms (and already-posted cards of the same type) are a normal text
+                // bubble whose body is the full https://openlounge.app/r/<slug> link — autolinked, long-press copy,
+                // in-app join via /r/<slug>. No card, no Join/Share/video buttons. Header-ring /call/<id> stays a card.
+                <div key={keyOf(m)}>
+                <MessageRow
+                  key={keyOf(m)}
+                  m={{ ...m, text: postedCallLinkUrl(m.call.url)! }}
+                  mine={m.fromId === me?.id}
+                  sep={sep}
+                  newDay={newDay}
+                  clockTick={clockTick}
+                  first={first}
+                  last={last}
+                  peer={isGroup ? senderOf(m) : peer}
+                  group={groupRow}
+                  showStatus={i === lastMineIdx || m.state === "failed"}
+                  latest={i === lastMineIdx}
+                  onRetry={retry}
+                  meId={me?.id}
+                  onActions={openActions}
+                  onChipToggle={onChipToggle}
+                  onQuickReact={onQuickReact}
+                  onBigTap={onBigTap}
+                  arriving={arriving[m.id] ?? null}
+                  chipPlay={chipPlay[m.id] ?? null}
+                  interactNonce={interact[m.id] ?? 0}
+                  takeFlyFrom={takeFlyFrom}
+                  onJumpToReply={jumpToReply}
+                  selecting={!!selected}
+                  selected={!!selected?.has(keyOf(m))}
+                  onSelect={toggleSelect}
+                  editFlash={flashEdit[m.id] ?? 0}
+                />
+                </div>
+              ) : m.kind === "call" && m.call ? (
                 <CallMessageRow
                   key={keyOf(m)}
                   meta={m.call}

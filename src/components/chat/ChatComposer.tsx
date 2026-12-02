@@ -8,9 +8,9 @@ import { Bold, Check, Code, EyeOff, Italic, Keyboard, Link2, Pencil, SendHorizon
 import { toggleStyle, wrapLink, type MdStyle } from "@/lib/format/markdown";
 import { CHAT_MAX_LENGTH } from "@/lib/types";
 import { enterSends, indentLines, newline, tabIndents } from "@/lib/composer/keys";
+import { detectComposerReturnKey } from "@/lib/composer/platform";
 
 import { composerMaxHeight } from "@/lib/chatScroll";
-const coarsePointer = () => typeof window !== "undefined" && !!window.matchMedia?.("(pointer: coarse)").matches && !window.matchMedia?.("(any-pointer: fine)").matches;
 const canBackgroundPreload = () => {
   if (typeof navigator === "undefined") return false;
   const connection = navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string } };
@@ -48,7 +48,7 @@ export function fitComposer(ta: HTMLTextAreaElement | null) {
 // the animated picker (and its catalog) loads only when the panel is first opened
 const EmojiPicker = lazy(() => import("./emoji/EmojiPicker").then((m) => ({ default: m.EmojiPicker })));
 
-/** Multi-line composer (Grok-style): desktop Enter sends / Shift+Enter newline; phones Return = newline, send button sends; lists + indentation carry over (src/lib/composer/keys.ts). */
+/** Multi-line composer (Grok-style): desktop Enter sends / Shift+Enter newline; phones (and the Android app) Return = newline, send/mic button sends; lists + indentation carry over (src/lib/composer/keys.ts). */
 export function ChatComposer({
   onSend,
   onTyping,
@@ -109,8 +109,9 @@ export function ChatComposer({
     };
   }, []);
   const [panel, setPanel] = useState(false);
-  const [coarse, setCoarse] = useState(false);
-  useEffect(() => setCoarse(coarsePointer()), []);
+  // Android is treated as Return-to-newline even when (any-pointer: fine) is set; see detectComposerReturnKey.
+  const [returnKey, setReturnKey] = useState(false);
+  useEffect(() => setReturnKey(detectComposerReturnKey()), []);
   useEffect(() => {
     if (!emojiPanel || !canBackgroundPreload()) return;
     const timer = window.setTimeout(warmEmojiPicker, 1_200);
@@ -425,7 +426,9 @@ export function ChatComposer({
           maxLength={CHAT_MAX_LENGTH}
           disabled={disabled}
           placeholder={ph}
-          enterKeyHint={coarse ? "enter" : "send"}
+          autoCapitalize="sentences"
+          autoCorrect="on"
+          enterKeyHint={returnKey ? "enter" : "send"}
           onBlur={() => {
             onTypingStop?.();
             setSel(null);
@@ -465,7 +468,7 @@ export function ChatComposer({
             }
             if (e.key === "Enter" && !e.nativeEvent.isComposing && e.keyCode !== 229) {
               e.preventDefault();
-              if (enterSends({ coarse, shift: e.shiftKey, mod: e.ctrlKey || e.metaKey })) return void submit();
+              if (enterSends({ coarse: returnKey, android: returnKey, shift: e.shiftKey, mod: e.ctrlKey || e.metaKey })) return void submit();
               const ta = e.currentTarget;
               applyKeyEdit(ta, newline(ta.value, ta.selectionStart, ta.selectionEnd));
               return;

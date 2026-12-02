@@ -15,3 +15,17 @@ export function newCallSlug(rnd: (max: number) => number = (max) => randomInt(ma
 }
 
 export const isCallSlug = (id: unknown): id is string => typeof id === "string" && CALL_SLUG_RE.test(id);
+
+/** Full URL of a middle-➕ unique room (https://openlounge.app/r/abc-defg-hij), or null for a header-ring /call/<id>.
+ *  Donny t6366u: these posts render as a plain autolinked text message, never the "Open Lounge call" card. */
+export function postedCallLinkUrl(url: unknown): string | null {
+  if (typeof url !== "string" || !url) return null;
+  try {
+    const raw = /^https?:\/\//i.test(url) ? url : `https://openlounge.app${url.startsWith("/") ? url : `/${url}`}`;
+    const u = new URL(raw);
+    const m = /^\/r\/([a-z]{3}-[a-z]{4}-[a-z]{3})\/?$/.exec(u.pathname);
+    return m ? `https://openlounge.app/r/${m[1]}` : null;
+  } catch {
+    return null;
+  }
+}

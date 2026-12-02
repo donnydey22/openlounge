@@ -4,6 +4,7 @@
 
 import fs from "node:fs";
 import { callCardToUpdate } from "./callCard";
+import { postedCallLinkUrl } from "./calls/slug";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { log } from "./log";
@@ -2407,7 +2408,11 @@ export class Store {
     const kindWord = meta.video ? "video call" : "audio call";
     const icon = meta.video ? "📹" : "📞";
     const dur = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
-    const text = meta.roomRevoked && !meta.ringTerminated ? `${icon} Open Lounge call link revoked`
+    // t6366u: a middle-➕ unique room is stored as the plain full URL (and stays that URL on later in-place
+    // updates), so the chat bubble is a normal autolinked text message. Header-ring /call/<id> cards keep their labels.
+    const posted = postedCallLinkUrl(meta.url);
+    const text = posted ? posted
+      : meta.roomRevoked && !meta.ringTerminated ? `${icon} Open Lounge call link revoked`
       : meta.outcome === "pending" ? `${icon} Open Lounge call · Join`
       : meta.outcome === "completed" ? `${icon} ${meta.video ? "Video" : "Audio"} call · ${dur(meta.durationSec)}`
       : meta.outcome === "declined" ? `${icon} Declined ${kindWord}`
