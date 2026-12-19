@@ -23,6 +23,14 @@ import { MonetSettingsRows } from "@/components/premium/MonetSettingsRows";
 import { DataSaverRow } from "@/components/media/DataSaverRow";
 import { appBuildLabel } from "@/lib/appBuild";
 
+const GLOBAL_NETWORK_SITES = [
+  { name: "Whatido", href: "https://whatido.app", icon: "/ecosystem/whatido.svg", pad: true },
+  { name: "Beats Place", href: "https://beatsplace.com", icon: "/ecosystem/beatsplace.svg", pad: false },
+  { name: "Vocal Cloner", href: "https://vocalcloner.com", icon: "/ecosystem/vocalcloner.svg", pad: false },
+  { name: "Chatswap", href: "https://chatswop.com", icon: "/ecosystem/chatswap.png", pad: false },
+  { name: "Telehotwire", href: "https://telehotwire.com", icon: "/ecosystem/telehotwire.png", pad: true },
+] as const;
+
 export default function SettingsPage() {
   const { me, signOut, updateMe, setMeLocal, toast, reportError } = useApp();
   const { theme, setTheme } = useTheme();
@@ -166,6 +174,39 @@ export default function SettingsPage() {
                 <ChevronRight className="h-4 w-4 text-zinc-500" />
               </Link>
             )}
+          </div>
+        </section>
+
+        <section className="mb-8" data-testid="settings-global-network" aria-labelledby="settings-global-network-heading">
+          <h2 id="settings-global-network-heading" className="mb-3 text-xs font-semibold tracking-wide text-zinc-500 uppercase">
+            Global Network, LLC
+          </h2>
+          <div className="overflow-hidden rounded-2xl border border-white/5 bg-zinc-900/70 p-3.5">
+            <p className="mb-3 text-xs text-zinc-400">More products affiliated with Global Network, LLC.</p>
+            <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-5">
+              {GLOBAL_NETWORK_SITES.map((site) => (
+                <a
+                  key={site.name}
+                  href={site.href}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  title={site.name}
+                  className="flex flex-col items-center justify-center gap-2 rounded-xl border border-white/5 bg-zinc-950/60 px-2 py-3 text-center transition hover:bg-white/5"
+                >
+                  <span className="flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-white shadow-sm ring-1 ring-black/10">
+                    <img
+                      src={site.icon}
+                      alt={site.name}
+                      width={44}
+                      height={44}
+                      loading="lazy"
+                      className={site.pad ? "h-full w-full object-contain p-1" : "h-full w-full object-cover"}
+                    />
+                  </span>
+                  <span className="text-xs font-semibold leading-tight text-zinc-100">{site.name}</span>
+                </a>
+              ))}
+            </div>
           </div>
         </section>
 
