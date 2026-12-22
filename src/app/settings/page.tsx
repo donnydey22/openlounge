@@ -179,57 +179,55 @@ export default function SettingsPage() {
         </section>
 
         <section className="mb-8" data-testid="settings-global-network" aria-labelledby="settings-global-network-heading">
-          <h2 id="settings-global-network-heading" className="mb-3 text-xs font-semibold tracking-wide text-zinc-500 uppercase">
+          <h2 id="settings-global-network-heading" className="mb-1 text-xs font-semibold tracking-wide text-zinc-500 uppercase">
             The Global Network
           </h2>
-          <div className="overflow-hidden rounded-2xl border border-white/5 bg-zinc-900/70 p-3.5">
-            <p className="mb-3 text-xs text-zinc-400">Apps in The Global Network family.</p>
-            <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
-              {GLOBAL_NETWORK_SITES.map((site) =>
-                site.current ? (
-                  <div
-                    key={site.name}
-                    aria-current="page"
-                    title={site.name + " (Current app)"}
-                    className="flex flex-col items-center justify-center gap-1.5 rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-2 py-3 text-center"
+          <p className="mb-3 text-xs text-zinc-400">Apps in The Global Network family.</p>
+          <div className="flex flex-nowrap items-start justify-between">
+            {GLOBAL_NETWORK_SITES.map((site) => {
+              const inner = (
+                <>
+                  <span
+                    className={
+                      "relative flex h-9 w-9 shrink-0 items-center justify-center rounded-[9px]" +
+                      (site.current ? " outline outline-2 outline-offset-2 outline-emerald-500" : "")
+                    }
                   >
-                    <span className="flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-[#fff] shadow-sm ring-1 ring-black/10">
-                      <img
-                        src={site.icon}
-                        alt={site.name}
-                        width={44}
-                        height={44}
-                        loading="lazy"
-                        className={site.pad ? "h-full w-full object-contain p-1" : "h-full w-full object-cover"}
-                      />
-                    </span>
-                    <span className="text-xs font-semibold leading-tight text-zinc-100">{site.name}</span>
-                    <span className="text-[10px] font-semibold leading-none text-emerald-400">Current app</span>
-                  </div>
-                ) : (
-                  <a
-                    key={site.name}
-                    href={site.href}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    title={site.name}
-                    className="flex flex-col items-center justify-center gap-2 rounded-xl border border-white/5 bg-zinc-950/60 px-2 py-3 text-center transition hover:bg-white/5"
-                  >
-                    <span className="flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-[#fff] shadow-sm ring-1 ring-black/10">
-                      <img
-                        src={site.icon}
-                        alt={site.name}
-                        width={44}
-                        height={44}
-                        loading="lazy"
-                        className={site.pad ? "h-full w-full object-contain p-1" : "h-full w-full object-cover"}
-                      />
-                    </span>
-                    <span className="text-xs font-semibold leading-tight text-zinc-100">{site.name}</span>
-                  </a>
-                )
-              )}
-            </div>
+                    <img
+                      src={site.icon}
+                      alt={site.name}
+                      width={36}
+                      height={36}
+                      loading="lazy"
+                      className="h-full w-full rounded-[9px] object-contain"
+                    />
+                  </span>
+                  <span className={"max-w-full text-[9.5px] font-semibold leading-[1.15] tracking-[-0.01em] " + (site.current ? "text-emerald-400" : "text-zinc-100")}>
+                    {site.name}
+                    {site.current ? (
+                      <span aria-hidden="true" className="mx-auto mt-[3px] block h-1 w-1 rounded-full bg-emerald-500" />
+                    ) : null}
+                  </span>
+                </>
+              );
+              return site.current ? (
+                <div key={site.name} aria-current="page" title={site.name + " (Current app)"} className="flex min-w-0 flex-1 basis-0 flex-col items-center gap-1.5 pt-1 text-center">
+                  {inner}
+                  <span className="sr-only">Current app</span>
+                </div>
+              ) : (
+                <a
+                  key={site.name}
+                  href={site.href}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  title={site.name}
+                  className="flex min-w-0 flex-1 basis-0 flex-col items-center gap-1.5 pt-1 text-center transition hover:opacity-80"
+                >
+                  {inner}
+                </a>
+              );
+            })}
           </div>
         </section>
 
