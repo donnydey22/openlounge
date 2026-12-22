@@ -193,7 +193,7 @@ export default function SettingsPage() {
                     title={site.name + " (Current app)"}
                     className="flex flex-col items-center justify-center gap-1.5 rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-2 py-3 text-center"
                   >
-                    <span className="flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-white shadow-sm ring-1 ring-black/10">
+                    <span className="flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-[#fff] shadow-sm ring-1 ring-black/10">
                       <img
                         src={site.icon}
                         alt={site.name}
@@ -215,7 +215,7 @@ export default function SettingsPage() {
                     title={site.name}
                     className="flex flex-col items-center justify-center gap-2 rounded-xl border border-white/5 bg-zinc-950/60 px-2 py-3 text-center transition hover:bg-white/5"
                   >
-                    <span className="flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-white shadow-sm ring-1 ring-black/10">
+                    <span className="flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-[#fff] shadow-sm ring-1 ring-black/10">
                       <img
                         src={site.icon}
                         alt={site.name}
