@@ -15,6 +15,7 @@ const GROUPS: { title: string; items: { key: Key; label: string; hint: string }[
   {
     title: "Rooms",
     items: [
+      { key: "publicRoom", label: "Public rooms", hint: "Anyone on Open Lounge goes live in a public room" },
       { key: "roomInvite", label: "Pings & speaker invites", hint: "Someone pings you into a room or invites you to speak" },
       { key: "followedRoom", label: "People you follow", hint: "Someone you follow starts or joins a room" },
       { key: "trendingRoom", label: "Popular rooms", hint: "Several people you follow are in the same room" },

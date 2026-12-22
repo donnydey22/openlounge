@@ -27,6 +27,9 @@ export interface NotifierDeps {
   userHandle?(userId: string): string | null;
   followerIds(userId: string): string[];
   followingIds(userId: string): string[];
+  /** all active (non-bot, non-deleted, non-suspended) platform member IDs for public room broadcasts */
+  memberIds?(): Iterable<string>;
+  isSuspended?(userId: string): boolean;
   /** all (non-bot) users with a phone: [userId, e164] — contact matching */
   usersWithPhones(): Iterable<[string, string]>;
   isBot?(userId: string): boolean;
@@ -39,7 +42,9 @@ export interface NotifierDeps {
   now?(): number;
 }
 
-export const ACTIVE_ROOM_TYPES: NotifType[] = ["followedRoom", "trendingRoom", "scheduledRoom", "roomMemberActivity", "recentRoom"];
+export const ACTIVE_ROOM_TYPES: NotifType[] = ["publicRoom", "followedRoom", "trendingRoom", "scheduledRoom", "roomMemberActivity", "recentRoom"];
+export const PUBLIC_ROOM_DEDUPE_MS = 6 * 3600_000;
+export const PUBLIC_ROOM_BATCH_SIZE = 20;
 export const ACTIVE_ROOM_INTERVAL_MS = 0; // dropped 10-min active-room cap so every join can notify
 export const DEDUPE_MS = 60_000; // loosened from 30 min; join events use per-joiner dedupe keys
 /** Hallway presence is a person-availability signal, not a room join: suppress repeat reconnect notices for longer. */
@@ -293,19 +298,26 @@ export class Notifier {
     );
   }
 
-  /** A host starts a live public room: followers plus people who joined this host's rooms recently. The latter is
-   * durable so a deploy/restart cannot silently erase the audience. Fires once the host actually joins the room. */
+  /** A host starts a live public room: Clubhouse-style platform-wide broadcast to every active member
+   * (recent room participants, followers, and all remaining active platform members), excluding the host,
+   * bots, suspended accounts, and blocked relationships. Private rooms never broadcast. Fires once per room
+   * when the host joins, with room-level dedupe so rejoins never re-spam members. */
   async roomStarted(roomId: string, roomTitle: string, hostId: string, visibility: "public" | "private") {
     if (visibility !== "public") return {};
     const name = this.d.userName(hostId) ?? "Someone";
     const out: Record<string, Outcome> = {};
     const followers = new Set(this.d.followerIds(hostId));
     const live = { actorId: hostId, roomId };
+    const dedupeOpts = { dedupeKey: `room:${roomId}`, dedupeMs: PUBLIC_ROOM_DEDUPE_MS, live };
     const recentMembers = new Set(await this.d.repo.roomActivityMembers(hostId, this.now() - RECENT_ROOM_MS));
 
-    // First, serve the people who explicitly participated with this host. This audience is independent from follows.
+    // 1. People who explicitly participated with this host recently (independent from follows).
     for (const uid of recentMembers) {
       if (uid === hostId) continue;
+      if (this.d.isSuspended?.(uid)) {
+        out[uid] = "skip:suspended";
+        continue;
+      }
       if (this.d.blocked?.(uid, hostId)) {
         out[uid] = "skip:blocked";
         continue;
@@ -314,7 +326,7 @@ export class Notifier {
         uid,
         "roomMemberActivity",
         { type: "roomMemberActivity", title: `🎙️ ${name} started a room`, body: roomTitle, channel: "rooms", tag: `room:${roomId}`, url: `/room/${roomId}`, data: { roomId } },
-        { dedupeKey: `room:${roomId}`, live },
+        dedupeOpts,
       );
       // Preserve the existing optional “Live again” setting for members who intentionally turn room activity off.
       if (out[uid] === "skip:pref")
@@ -322,14 +334,17 @@ export class Notifier {
           uid,
           "recentRoom",
           { type: "recentRoom", title: `🔴 ${name} is live again`, body: roomTitle, channel: "rooms", tag: `room:${roomId}`, url: `/room/${roomId}`, data: { roomId } },
-          { dedupeKey: `room:${roomId}`, live },
+          dedupeOpts,
         );
     }
 
-    // Keep the follow graph behaviour intact. If a recent member turned this room-activity switch off but still
-    // follows the host, their existing followed-room preference remains a valid fallback.
+    // 2. Followers of the host (existing follow-graph behavior preserved).
     for (const uid of followers) {
       if (uid === hostId) continue;
+      if (this.d.isSuspended?.(uid)) {
+        out[uid] = "skip:suspended";
+        continue;
+      }
       if (this.d.blocked?.(uid, hostId)) {
         out[uid] = "skip:blocked";
         continue;
@@ -339,9 +354,60 @@ export class Notifier {
         uid,
         "followedRoom",
         { type: "followedRoom", title: `🎙️ ${name} started a room`, body: roomTitle, channel: "rooms", tag: `room:${roomId}`, url: `/room/${roomId}`, data: { roomId } },
-        { dedupeKey: `room:${roomId}`, live },
+        dedupeOpts,
       );
     }
+
+    // 3. Clubhouse-style public broadcast: every remaining active member on Open Lounge sees who is live publicly.
+    // Processed in bounded async batches so room creation stays instant and snappy.
+    if (this.d.memberIds) {
+      const remaining: string[] = [];
+      const seen = new Set<string>();
+      for (const uid of this.d.memberIds()) {
+        if (!uid || uid === hostId || seen.has(uid) || uid in out) continue;
+        seen.add(uid);
+        if (this.d.isBot?.(uid)) continue;
+        if (this.d.isSuspended?.(uid)) {
+          out[uid] = "skip:suspended";
+          continue;
+        }
+        if (this.d.blocked?.(uid, hostId)) {
+          out[uid] = "skip:blocked";
+          continue;
+        }
+        remaining.push(uid);
+      }
+      const msg: PushMessage = {
+        type: "publicRoom",
+        title: `🔴 ${name} is live`,
+        body: roomTitle,
+        channel: "rooms",
+        tag: `room:${roomId}`,
+        url: `/room/${roomId}`,
+        data: { roomId },
+      };
+      for (let i = 0; i < remaining.length; i += PUBLIC_ROOM_BATCH_SIZE) {
+        const batch = remaining.slice(i, i + PUBLIC_ROOM_BATCH_SIZE);
+        await Promise.allSettled(
+          batch.map(async (uid) => {
+            try {
+              out[uid] = await this.deliver(uid, "publicRoom", msg, dedupeOpts);
+            } catch (err) {
+              out[uid] = "skip:error";
+              console.warn("[push] publicRoom deliver failed:", uid, (err as Error)?.message ?? err);
+            }
+          }),
+        );
+      }
+    }
+    let sent = 0, inApp = 0, noTokens = 0, skipped = 0;
+    for (const v of Object.values(out)) {
+      if (v === "sent") sent++;
+      else if (v === "in-app") inApp++;
+      else if (v === "no-tokens") noTokens++;
+      else skipped++;
+    }
+    console.log(`[push] roomStarted room=${roomId} host=${hostId} audience=${Object.keys(out).length} sent=${sent} inApp=${inApp} noTokens=${noTokens} skipped=${skipped}`);
     return out;
   }
 

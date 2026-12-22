@@ -1,5 +1,6 @@
 // Wires the Notifier to the Store. Created after store.init() so migration 007 has run.
 import { store } from "../store";
+import { isSuspended } from "../adminModeration";
 import { firebaseConfigured } from "../firebase";
 import { Notifier, type InAppNotice } from "./notifier";
 import { MemoryPushRepo, PgPushRepo, type PushRepo } from "./repo";
@@ -29,6 +30,10 @@ export function initPush(opts: { repo?: PushRepo; sender?: PushSender } = {}) {
     userHandle: (id) => store.users.get(id)?.username ?? null,
     followerIds: (id) => store.followerIds(id),
     followingIds: (id) => store.followingIds(id),
+    memberIds: function* () {
+      for (const u of store.users.values()) if (!u.isBot && !isSuspended(u.id)) yield u.id;
+    },
+    isSuspended: (id) => isSuspended(id),
     usersWithPhones: function* () {
       for (const u of store.users.values()) if (!u.isBot && u.phone) yield [u.id, u.phone] as [string, string];
     },

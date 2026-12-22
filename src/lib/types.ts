@@ -465,6 +465,7 @@ export interface RoomPresenceEvent {
 export interface NotifPrefsClient {
   dm: boolean;
   roomInvite: boolean;
+  publicRoom: boolean;
   followedRoom: boolean;
   trendingRoom: boolean;
   scheduledRoom: boolean;

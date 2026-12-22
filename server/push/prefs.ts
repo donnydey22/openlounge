@@ -1,4 +1,4 @@
-export const NOTIF_TYPES = ["dm", "roomInvite", "followedRoom", "trendingRoom", "scheduledRoom", "roomMemberActivity", "recentRoom", "newFollower", "contactJoined", "hallwayPresence"] as const;
+export const NOTIF_TYPES = ["dm", "roomInvite", "publicRoom", "followedRoom", "trendingRoom", "scheduledRoom", "roomMemberActivity", "recentRoom", "newFollower", "contactJoined", "hallwayPresence"] as const;
 export type NotifType = (typeof NOTIF_TYPES)[number];
 
 export interface QuietHours {
@@ -13,6 +13,8 @@ export type NotifPrefs = Record<NotifType, boolean> & { quietHours: QuietHours |
 export const DEFAULT_PREFS: NotifPrefs = {
   dm: true,
   roomInvite: true,
+  /** Clubhouse-style platform-wide alert when any host goes live in a public room. */
+  publicRoom: true,
   followedRoom: true,
   trendingRoom: true,
   scheduledRoom: true,
