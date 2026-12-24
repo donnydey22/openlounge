@@ -636,7 +636,9 @@ export class CallService {
     this.pairPending.set(key,p);return p;
   }
 
-  private deadLink(c:CallRec){return !!c.revokedAt||c.phase==="ended";}
+  // COS-120 fix 4: a posted /r/ code is its own room; an ended session leaves it rejoinable (links are always alive).
+  // Only a revocation makes it dead. Pair rooms and ring calls are unchanged.
+  private deadLink(c:CallRec){return !!c.revokedAt||(c.phase==="ended"&&!(c.link&&this.isPost(c)));}
   private ownerRevoked(c:CallRec){return !!c.revokedAt&&c.revokeReason==="owner";}
 
   /** Live revocation check at resolution (Donny t6288u): the current call_links row decides, never only the cached or

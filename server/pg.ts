@@ -685,7 +685,7 @@ export class PgPersistence implements Persistence {
     const r=id
       ?await this.pool.query(`SELECT c.* FROM call_links requested JOIN call_links c
           ON c.id=COALESCE(requested.canonical_id,requested.id) WHERE requested.id=$1`,[id])
-      :await this.pool.query("SELECT * FROM call_links WHERE canonical_id IS NULL AND revoked_at IS NULL");
+      :await this.pool.query("SELECT * FROM call_links WHERE (canonical_id IS NULL OR canonical_id = id) AND revoked_at IS NULL");
     return r.rows.map(x=>PgPersistence.callLink(x,id));
   }
   async loadAudioLeases() {

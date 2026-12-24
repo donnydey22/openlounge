@@ -67,7 +67,7 @@ export function linkHarness(initialHook?: LinkHook) {
         rows.set(row.id, row); return copy(row);
       },
       load: async (id?: string) => {
-        if (!id) return [...rows.values()].filter((row) => !row.canonicalId && !row.revokedAt).map(copy);
+        if (!id) return [...rows.values()].filter((row) => (!row.canonicalId || row.canonicalId === row.id) && !row.revokedAt).map(copy);
         const requested = rows.get(id); const found = requested ? canonical(requested) : undefined;
         return found ? [{ ...copy(found), ...(id !== found.id ? { requestedId: id } : {}) }] : [];
       },
