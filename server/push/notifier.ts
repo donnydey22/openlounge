@@ -44,6 +44,7 @@ export interface NotifierDeps {
 
 export const ACTIVE_ROOM_TYPES: NotifType[] = ["publicRoom", "followedRoom", "trendingRoom", "scheduledRoom", "roomMemberActivity", "recentRoom"];
 export const PUBLIC_ROOM_DEDUPE_MS = 6 * 3600_000;
+export const PUBLIC_ROOM_RESTART_DEDUPE_MS = 5 * 60_000;
 export const PUBLIC_ROOM_BATCH_SIZE = 20;
 export const ACTIVE_ROOM_INTERVAL_MS = 0; // dropped 10-min active-room cap so every join can notify
 export const DEDUPE_MS = 60_000; // loosened from 30 min; join events use per-joiner dedupe keys
@@ -61,6 +62,7 @@ export type Outcome = "sent" | "in-app" | "no-tokens" | `skip:${string}`;
 export class Notifier {
   private lastActiveRoom = new Map<string, number>();
   private dedupe = new Map<string, number>();
+  private recentPublicRoomStarts = new Map<string, { roomId: string; at: number }>();
   private hourly = new Map<string, number[]>();
   private followerBuf = new Map<string, { names: string[]; ids: string[]; timer: NodeJS.Timeout | null; lastSentAt: number }>();
   constructor(private d: NotifierDeps) {}
@@ -304,6 +306,21 @@ export class Notifier {
    * when the host joins, with room-level dedupe so rejoins never re-spam members. */
   async roomStarted(roomId: string, roomTitle: string, hostId: string, visibility: "public" | "private") {
     if (visibility !== "public") return {};
+    const now = this.now();
+    const restartKey = `${hostId}|${roomTitle.trim().toLowerCase()}`;
+    const prevStart = this.recentPublicRoomStarts.get(restartKey);
+    if (prevStart && prevStart.roomId !== roomId && now - prevStart.at < PUBLIC_ROOM_RESTART_DEDUPE_MS) {
+      console.log(`[push] roomStarted room=${roomId} host=${hostId} skipped=restart-dedupe prevRoom=${prevStart.roomId}`);
+      return {};
+    }
+    if (!prevStart || prevStart.roomId !== roomId) {
+      if (this.recentPublicRoomStarts.size >= 200) {
+        for (const [k, v] of this.recentPublicRoomStarts) {
+          if (now - v.at >= PUBLIC_ROOM_RESTART_DEDUPE_MS) this.recentPublicRoomStarts.delete(k);
+        }
+      }
+      this.recentPublicRoomStarts.set(restartKey, { roomId, at: now });
+    }
     const name = this.d.userName(hostId) ?? "Someone";
     const out: Record<string, Outcome> = {};
     const followers = new Set(this.d.followerIds(hostId));
@@ -364,7 +381,7 @@ export class Notifier {
       const remaining: string[] = [];
       const seen = new Set<string>();
       for (const uid of this.d.memberIds()) {
-        if (!uid || uid === hostId || seen.has(uid) || uid in out) continue;
+        if (!uid || uid === hostId || seen.has(uid) || (uid in out && out[uid] !== "skip:pref")) continue;
         seen.add(uid);
         if (this.d.isBot?.(uid)) continue;
         if (this.d.isSuspended?.(uid)) {

@@ -8,7 +8,7 @@
 // - Bounded async batching works cleanly across 55+ members
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { Notifier, PUBLIC_ROOM_DEDUPE_MS, type InAppNotice } from "../../server/push/notifier";
+import { Notifier, PUBLIC_ROOM_DEDUPE_MS, PUBLIC_ROOM_RESTART_DEDUPE_MS, type InAppNotice } from "../../server/push/notifier";
 import { MemoryPushRepo } from "../../server/push/repo";
 import { MemorySender } from "../../server/push/sender";
 import { DEFAULT_PREFS } from "../../server/push/prefs";
@@ -174,4 +174,60 @@ test("batched async fan-out notifies 55+ members cleanly", async () => {
   assert.equal(Object.keys(out).length, 55);
   assert.equal(sender.sent.length, 55);
   for (let i = 0; i < 55; i++) assert.equal(out[`m${i}`], "sent");
+});
+
+test("followers and recent room members who disabled followedRoom/roomMemberActivity still receive publicRoom when publicRoom is on", async () => {
+  const { notifier, sender, repo } = setup({
+    members: ["waqas", "donny", "recentUser", "mutedAll"],
+    followers: { waqas: ["donny", "mutedAll"] },
+  });
+  await repo.noteRoomMember("waqas", "recentUser", Date.now());
+  for (const id of ["donny", "recentUser", "mutedAll"]) {
+    await notifier.registerToken(id, `tok-fb-${id}-${"x".repeat(24)}`, "ios");
+  }
+  await notifier.updatePrefs("donny", { followedRoom: false, publicRoom: true });
+  await notifier.updatePrefs("recentUser", { roomMemberActivity: false, recentRoom: false, publicRoom: true });
+  await notifier.updatePrefs("mutedAll", { followedRoom: false, publicRoom: false });
+
+  const out = await notifier.roomStarted("room-fb-1", "Open Mic", "waqas", "public");
+  assert.equal(out["donny"], "sent");
+  assert.equal(out["recentUser"], "sent");
+  assert.equal(out["mutedAll"], "skip:pref");
+  assert.equal(sender.sent.filter((s) => s.tokens.some((t) => t.userId === "donny")).length, 1);
+  assert.equal(sender.sent.filter((s) => s.tokens.some((t) => t.userId === "recentUser")).length, 1);
+  assert.equal(sender.sent.filter((s) => s.tokens.some((t) => t.userId === "mutedAll")).length, 0);
+});
+
+test("restarting a public room with the same title within 5 minutes is deduplicated, while different titles or later restarts notify", async () => {
+  let clock = 1_700_000_000_000;
+  const { notifier, sender } = setup({
+    members: ["waqas", "keiko"],
+    now: () => clock,
+  });
+  await notifier.registerToken("keiko", `tok-rst-ios-${"x".repeat(24)}`, "ios");
+  await notifier.registerToken("keiko", `tok-rst-and-${"x".repeat(24)}`, "android");
+
+  const first = await notifier.roomStarted("room-r1", "Late Night Jazz", "waqas", "public");
+  assert.equal(first["keiko"], "sent");
+  assert.equal(sender.sent.length, 1);
+  assert.equal(sender.sent[0].tokens.length, 2); // both iOS and Android devices receive the push
+  assert.equal(sender.sent[0].msg.channel, "rooms");
+  assert.equal(sender.sent[0].msg.url, "/room/room-r1");
+
+  // Same host restarts with same title (different case/whitespace) 2 minutes later -> deduped
+  clock += 2 * 60_000;
+  const restart = await notifier.roomStarted("room-r2", "  late night jazz ", "waqas", "public");
+  assert.deepEqual(restart, {});
+  assert.equal(sender.sent.length, 1);
+
+  // Different room title from same host within the window -> NOT blocked
+  const other = await notifier.roomStarted("room-r3", "Morning Coffee", "waqas", "public");
+  assert.equal(other["keiko"], "sent");
+  assert.equal(sender.sent.length, 2);
+
+  // Same title after the 5-minute restart window -> notifies again
+  clock += PUBLIC_ROOM_RESTART_DEDUPE_MS + 1000;
+  const later = await notifier.roomStarted("room-r4", "Late Night Jazz", "waqas", "public");
+  assert.equal(later["keiko"], "sent");
+  assert.equal(sender.sent.length, 3);
 });
